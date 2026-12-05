@@ -130,7 +130,7 @@ declare existed boolean; old_row public.docs; item jsonb; prod jsonb; cdata json
 begin
   new.updated_at := clock_timestamp();
   if auth.uid() is null or public.is_admin() then return new; end if;
-  if new.kind not in ('order','transaction','notification') then raise exception 'Bạn không có quyền sửa dữ liệu này.'; end if;
+  if new.kind not in ('order','transaction','notification','message') then raise exception 'Bạn không có quyền sửa dữ liệu này.'; end if;
   if new.owner is distinct from auth.uid() then raise exception 'Dữ liệu này thuộc tài khoản khác.'; end if;
   select * into old_row from public.docs where kind = new.kind and id = new.id;
   existed := found;
@@ -192,6 +192,12 @@ begin
         end if;
       end if;
     end if;
+  elsif new.kind = 'message' then
+    if existed then raise exception 'Không thể sửa tin nhắn đã gửi.'; end if;
+    if new.data->>'from' is distinct from 'user' then raise exception 'Chỉ Admin được trả lời với tư cách shop.'; end if;
+    if new.data->>'owner' is distinct from auth.uid()::text then raise exception 'Tin nhắn không thuộc tài khoản này.'; end if;
+    if length(coalesce(new.data->>'text', '')) not between 1 and 1000 then raise exception 'Tin nhắn phải từ 1 đến 1000 ký tự.'; end if;
+    if new.deleted then raise exception 'Không thể xóa tin nhắn.'; end if;
   elsif new.kind = 'transaction' then
     if not existed then
       if coalesce(new.data->>'status','') not in ('pending','reported') or coalesce(new.data->>'type','') <> 'payment' then
@@ -217,10 +223,10 @@ drop policy if exists docs_update on public.docs;
 create policy docs_select on public.docs for select using (
   kind in ('settings','product','category','coupon','announcement')
   or public.is_admin()
-  or (owner = auth.uid() and kind in ('order','transaction','notification')));
+  or (owner = auth.uid() and kind in ('order','transaction','notification','message')));
 create policy docs_insert on public.docs for insert with check (
   public.is_admin()
-  or (owner = auth.uid() and public.my_role() = 'user' and kind in ('order','transaction','notification')));
+  or (owner = auth.uid() and public.my_role() = 'user' and kind in ('order','transaction','notification','message')));
 create policy docs_update on public.docs for update
   using (public.is_admin() or (owner = auth.uid() and public.my_role() = 'user' and kind in ('order','transaction','notification')))
   with check (public.is_admin() or (owner = auth.uid() and public.my_role() = 'user' and kind in ('order','transaction','notification')));
@@ -263,6 +269,33 @@ end $$;
 drop trigger if exists notify_new_order_trg on public.docs;
 create trigger notify_new_order_trg after insert on public.docs
   for each row execute function public.notify_new_order();
+
+-- Báo tin nhắn mới của khách (dùng chung cấu hình Discord/Telegram ở trên)
+create or replace function public.notify_new_message() returns trigger
+language plpgsql security definer set search_path = public, extensions as $$
+declare tok text; chat text; hook text; msg text;
+begin
+  if new.kind <> 'message' or new.deleted or new.data->>'from' is distinct from 'user' then return new; end if;
+  begin
+    select value into tok from public.private_config where key = 'telegram_token';
+    select value into chat from public.private_config where key = 'telegram_chat';
+    select value into hook from public.private_config where key = 'discord_webhook';
+    if tok is null and hook is null then return new; end if;
+    msg := 'Tin nhắn mới từ ' || coalesce(new.data->>'name', 'khách') || E':\n' || left(coalesce(new.data->>'text', ''), 300);
+    if tok is not null and chat is not null then
+      perform net.http_post(url := 'https://api.telegram.org/bot' || tok || '/sendMessage',
+        body := jsonb_build_object('chat_id', chat, 'text', msg), headers := '{"Content-Type":"application/json"}'::jsonb);
+    end if;
+    if hook is not null then
+      perform net.http_post(url := hook, body := jsonb_build_object('content', msg), headers := '{"Content-Type":"application/json"}'::jsonb);
+    end if;
+  exception when others then null;
+  end;
+  return new;
+end $$;
+drop trigger if exists notify_new_message_trg on public.docs;
+create trigger notify_new_message_trg after insert on public.docs
+  for each row execute function public.notify_new_message();
 
 -- Muốn bật báo đơn: bỏ dấu -- ở các dòng dưới, thay giá trị thật, rồi Run.
 -- Discord: kênh → Chỉnh sửa kênh → Tích hợp → Webhook → Sao chép URL Webhook

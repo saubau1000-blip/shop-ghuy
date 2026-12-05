@@ -668,6 +668,14 @@ dialog[open]:not(.drawer)>.modal-body{min-height:min(260px,45vh)}
 .chat-pane .chat-list{flex:1;max-height:56vh;overflow-y:auto}
 .chat-pane .chat-form{padding:12px;border-top:1px solid var(--border)}
 @media(max-width:760px){.a-chat{grid-template-columns:1fr}.threads{max-height:220px}.chat-pane{min-height:360px}}
+
+.chat-attach{flex:none;padding:10px 12px;cursor:pointer;min-height:44px}
+.chat-img{display:block;max-width:100%;width:220px;border-radius:10px;margin-bottom:4px}
+.deliv+.deliv{margin-top:14px;padding-top:14px;border-top:1px solid var(--border)}
+.deliv h3{margin:0 0 8px;font-size:15px}
+
+.review-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)}
+.review{padding:10px 0;border-bottom:1px solid var(--border)}.review p{margin:4px 0 0}
 </style><body id="top">
 <!-- ===== ICONS ===== -->
 <svg xmlns="http://www.w3.org/2000/svg" hidden>
@@ -881,7 +889,7 @@ dialog[open]:not(.drawer)>.modal-body{min-height:min(260px,45vh)}
 <dialog id="chatModal" class="chat-dialog" aria-labelledby="chatTitle">
   <div class="modal-head"><div><h2 id="chatTitle">Chat với Admin</h2><small>Admin sẽ trả lời sớm nhất có thể</small></div><button class="icon-btn" data-action="close" aria-label="Đóng"><svg class="icon"><use href="#i-close"/></svg></button></div>
   <div class="modal-body chat-list" id="chatList"></div>
-  <div class="modal-foot" id="chatFoot"><form class="chat-form" data-form="chat" novalidate><textarea name="text" rows="1" maxlength="1000" data-chat-input placeholder="Nhập tin nhắn..." aria-label="Tin nhắn"></textarea><button class="btn btn-primary" type="submit">Gửi</button></form></div>
+  <div class="modal-foot" id="chatFoot"><form class="chat-form" data-form="chat" novalidate><label class="btn btn-ghost chat-attach" title="Gửi ảnh" aria-label="Gửi ảnh"><svg class="icon"><use href="#i-plus"/></svg><input type="file" accept="image/*" data-chat-file hidden></label><textarea name="text" rows="1" maxlength="1000" data-chat-input placeholder="Nhập tin nhắn..." aria-label="Tin nhắn"></textarea><button class="btn btn-primary" type="submit">Gửi</button></form></div>
 </dialog>
 
 <dialog id="successModal" aria-label="Đặt hàng thành công"><div class="modal-body success" id="successBody"></div></dialog>
@@ -924,7 +932,7 @@ const DEFAULTS = {
   settings:{shopName:"SHOP HUY VIP", logo:"", email:"", phone:"0947114761",
     zalo:"https://zalo.me/0947114761", discord:"https://discord.gg/F44RerUh", discord2:"https://discord.gg/bUcXJzQH",
     facebook:"https://www.facebook.com/profile.php?id=61585000137168",
-    bank:"MB Bank", accountName:"NGUYEN GIA HUY", accountNumber:"000139577226332", transferNote:"{code}", qr:""},
+    bank:"MB Bank", accountName:"NGUYEN GIA HUY", accountNumber:"000139577226332", transferNote:"{code}", qr:"", referralPercent:"5", referralReward:"10"},
   categories:[{id:"pc", name:"Tối ưu PC", hidden:false},{id:"gaming", name:"Gaming", hidden:false},{id:"windows", name:"Windows", hidden:false},{id:"other", name:"Khác", hidden:false}],
   products:[
     {id:"v2", icon:"rocket", category:"pc", featured:true, badge:"Gói tối ưu sâu", name:"Tối ưu PC V2", price:150000, salePrice:null,
@@ -968,7 +976,7 @@ const safeImage = v => safeUrl(v) || /^data:image\/(png|jpeg|webp);base64,[A-Za-
 /* ==================== STORE: nguồn dữ liệu duy nhất ==================== */
 const Store = {
   KEY:"huyvip.db", cache:null, volatile:false, queued:false,
-  empty:() => ({version:2, users:[], products:null, categories:null, settings:null, orders:[], transactions:[], coupons:[], announcements:[], notifications:[], messages:[], logs:[], wish:{}, cart:{}, session:null}),
+  empty:() => ({version:2, users:[], products:null, categories:null, settings:null, orders:[], transactions:[], coupons:[], announcements:[], notifications:[], messages:[], secrets:[], reviews:[], logs:[], wish:{}, cart:{}, session:null}),
   legacy(key, fallback){ try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } },
   read(){
     if (this.volatile) return this.cache;
@@ -1055,8 +1063,10 @@ const ChatService = {
     }).sort((a, b) => b.last.at - a.last.at);
   },
   unreadAdmin:() => ChatService.threads().reduce((n, t) => n + t.unread, 0),
-  send(owner, body){
-    const t = text(body, 1000); need(t, "Nhập nội dung tin nhắn.");
+  send(owner, body, image = ""){
+    const t = text(body, 1000);
+    need(!image || (/^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(image) && image.length <= 450000), "Ảnh không hợp lệ hoặc quá lớn.");
+    need(t || image, "Nhập nội dung tin nhắn.");
     const admin = !!owner, me = admin ? AuthService.require() : AuthService.current();
     need(me, "Hãy đăng nhập để nhắn tin.");
     need(admin || me.role === "user", "Tài khoản quản trị trả lời khách ở trang Admin → Tin nhắn.");
@@ -1066,14 +1076,72 @@ const ChatService = {
       db.messages ||= [];
       const mine = db.messages.filter(m => m.owner === owner && m.from === (admin ? "admin" : "user")).slice(-1)[0];
       need(!mine || Date.now() - mine.at > 700, "Bạn gửi quá nhanh, hãy đợi một chút.");
-      db.messages.push({id:randomHex(8), owner, from:admin ? "admin" : "user", name:me.name, text:t, at:Date.now()});
+      db.messages.push({id:randomHex(8), owner, from:admin ? "admin" : "user", name:me.name, text:t, ...(image ? {image} : {}), at:Date.now()});
       if (db.messages.length > 5000) db.messages.splice(0, db.messages.length - 5000);
-      if (admin) NotificationService.push(db, owner, "Tin nhắn từ shop", t.slice(0, 80), "");
+      if (admin) NotificationService.push(db, owner, "Tin nhắn từ shop", t ? t.slice(0, 80) : "Shop đã gửi một ảnh", "");
     });
     this.mark(admin ? "a:" + owner : "u:" + me.id, Date.now() + 1);
   }
 };
 const isUuidOrLocal = v => typeof v === "string" && /^[\w-]{1,40}$/.test(v);
+
+/* ==================== XUẤT CSV ==================== */
+const Export = {
+  cell(v){
+    let t = v == null ? "" : String(v);
+    if (typeof v !== "number" && /^[=+\-@\t\r]/.test(t)) t = "'" + t;   // chống chèn công thức Excel
+    return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+  },
+  csv(name, header, rows){
+    const body = [header, ...rows].map(r => r.map(c => this.cell(c)).join(",")).join("\r\n");
+    const a = document.createElement("a"), url = URL.createObjectURL(new Blob(["\ufeff" + body], {type:"text/csv;charset=utf-8"}));
+    a.href = url; a.download = `${name}-${new Date().toISOString().slice(0, 10)}.csv`; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  },
+  orders(){
+    this.csv("don-hang", ["Mã đơn","Ngày tạo","Khách","Email","SĐT","Sản phẩm","Tạm tính","Giảm giá","Mã giảm giá","Tổng tiền","Trạng thái","Thanh toán","Ngày thanh toán"],
+      OrderService.all().map(o => [o.code, date(o.createdAt), o.customer.name, o.customer.email || "", o.customer.phone || "", o.items.map(i => `${i.productName} x${i.quantity}`).join("; "),
+        o.subtotal, o.discount || 0, o.coupon?.code || "", o.total, ORDER_STATUS[o.status] || o.status, PAY_STATUS[o.paymentStatus] || o.paymentStatus, o.paidAt ? date(o.paidAt) : ""]));
+  },
+  revenue(){
+    const rows = RevenueService.paid().map(o => [o.code, date(o.paidAt || o.createdAt), o.customer.name, o.items.map(i => `${i.productName} x${i.quantity}`).join("; "), o.total]);
+    this.csv("doanh-thu", ["Mã đơn","Ngày","Khách","Sản phẩm","Doanh thu"], rows);
+  },
+  transactions(){
+    this.csv("giao-dich", ["Mã giao dịch","Mã đơn","Khách","Số tiền","Loại","Phương thức","Trạng thái","Ngày"],
+      TransactionService.all().map(t => [t.id, t.orderCode, t.customer, t.amount, TX_TYPE[t.type] || t.type, t.method || "", TX_STATUS[t.status] || t.status, date(t.createdAt)]));
+  }
+};
+
+/* ==================== TOOL TỰ GIAO (link + mật khẩu riêng cho từng sản phẩm, chỉ Admin thấy) ==================== */
+const SecretService = {
+  all:() => Store.data.secrets || [],
+  get(pid){ return this.all().find(x => x.id === pid); },
+  check(link){ need(!link || /^https?:\/\/[^\s]+$/i.test(link), "Link tải phải bắt đầu bằng http:// hoặc https://"); },
+  set(pid, {link, password, note}){
+    AuthService.require();
+    link = text(link, 500); password = text(password, 200); note = text(note, 500); this.check(link);
+    Store.update(db => {
+      db.secrets ||= [];
+      const i = db.secrets.findIndex(x => x.id === pid);
+      if (!link) { if (i >= 0) db.secrets.splice(i, 1); return; }
+      const rec = {id:pid, link, password, note};
+      if (i >= 0) db.secrets[i] = rec; else db.secrets.push(rec);
+    });
+  },
+  /* Gắn tool vào đơn khi đã thanh toán (nếu sản phẩm có cấu hình giao tự động) */
+  attach(db, o){
+    if (o.delivery || o.paymentStatus !== "paid") return false;
+    const items = o.items.map(i => { const x = (db.secrets || []).find(y => y.id === i.productId); return x && x.link ? {name:i.productName, link:x.link, password:x.password || "", note:x.note || ""} : null; }).filter(Boolean);
+    if (!items.length) return false;
+    o.delivery = {items, link:items[0].link, password:items[0].password, note:items[0].note, sentAt:Date.now(), by:"Tự động"};
+    return true;
+  }
+};
+const deliveryHtml = d => (d.items || [{name:"", link:d.link, password:d.password, note:d.note}]).map(it => `<div class="deliv">${it.name ? `<h3>${esc(it.name)}</h3>` : ""}
+  <div class="row-actions">${/^https?:\/\/[^\s]+$/i.test(it.link) ? `<a class="btn btn-primary" href="${esc(it.link)}" target="_blank" rel="noopener noreferrer">Tải về</a><button class="btn btn-ghost" data-action="copy" data-text="${esc(it.link)}">Sao chép link</button>` : ""}</div>
+  ${it.password ? `<div class="info"><div><small>Mật khẩu</small><b>${esc(it.password)}</b></div><button class="btn btn-ghost btn-sm" data-action="copy" data-text="${esc(it.password)}">Sao chép</button></div>` : ""}
+  ${it.note ? `<p class="muted">${esc(it.note)}</p>` : ""}</div>`).join("");
 
 const LogService = {
   all:() => Store.data.logs,
@@ -1442,11 +1510,74 @@ const WishService = {
 };
 
 /* ==================== KHUYẾN MÃI ==================== */
+const REVIEW_STATUS = {pending:"Chờ duyệt", approved:"Đã duyệt", rejected:"Đã ẩn"};
+const REVIEW_TONE = {pending:"awaiting_confirm", approved:"completed", rejected:"cancelled"};
+const stars = n => "★".repeat(n) + "☆".repeat(5 - n);
+
+/* ==================== GIỚI THIỆU BẠN BÈ ==================== */
+const ReferralService = {
+  code:u => "REF" + String(u.id).replace(/-/g, "").slice(0, 6).toUpperCase(),
+  percent:() => Math.min(50, Math.max(1, Number(SettingsService.get().referralPercent) || 5)),
+  reward:() => Math.min(100, Math.max(1, Number(SettingsService.get().referralReward) || 10)),
+  referrer:(code, db = Store.data) => db.users.find(u => u.role === "user" && ReferralService.code(u) === code),
+  validate(code, subtotal, db = Store.data){
+    const me = AuthService.current();
+    need(me && me.role === "user", "Mã giới thiệu chỉ dùng khi bạn đã đăng nhập tài khoản khách.");
+    need(this.code(me) !== code, "Bạn không thể dùng mã giới thiệu của chính mình.");
+    const ref = this.referrer(code, db);
+    need(ref || Cloud.enabled, "Mã giới thiệu không tồn tại.");   // chế độ máy chủ: máy chủ kiểm tra người giới thiệu
+    need(!db.orders.some(o => o.userId === me.id && o.status !== "cancelled"), "Mã giới thiệu chỉ dùng cho đơn hàng đầu tiên.");
+    const pct = this.percent();
+    return {code, name:"Giới thiệu bạn bè", type:"percentage", value:pct, discount:Math.min(subtotal, Math.floor(subtotal * pct / 100))};
+  },
+  rewardOrder(code){
+    AuthService.require();
+    return Store.update(db => {
+      const o = OrderService.find(db, code);
+      need(o.coupon && /^REF/.test(o.coupon.code) && o.paymentStatus === "paid" && o.status !== "cancelled", "Đơn này chưa đủ điều kiện tặng thưởng.");
+      need(!o.rewardCode, "Đơn này đã được tặng thưởng.");
+      const ref = this.referrer(o.coupon.code, db); need(ref, "Không tìm thấy người giới thiệu.");
+      const pct = this.reward(), rc = "THUONG-" + randomHex(3).toUpperCase();
+      db.coupons.unshift({id:randomHex(5), code:rc, name:"Thưởng giới thiệu", type:"percentage", value:pct, start:"", end:"", limit:1, active:true});
+      o.rewardCode = rc;
+      NotificationService.push(db, ref.id, "Bạn nhận được mã thưởng", `Bạn bè đã mua nhờ mã giới thiệu của bạn. Mã ${rc} giảm ${pct}% (dùng 1 lần) đã sẵn sàng.`, "");
+      LogService.add(db, "Tặng mã thưởng giới thiệu", rc, `${pct}%`, ref.id);
+      return rc;
+    });
+  }
+};
+
+/* ==================== ĐÁNH GIÁ SẢN PHẨM ==================== */
+const ReviewService = {
+  all:() => Store.data.reviews || [],
+  approved(pid){ return this.all().filter(r => r.productId === pid && r.status === "approved").sort((a, b) => b.at - a.at); },
+  stats(pid){ const l = this.approved(pid); return {count:l.length, avg:l.length ? l.reduce((n, r) => n + r.rating, 0) / l.length : 0}; },
+  mine(code, pid){ const u = AuthService.current(); return u ? this.all().find(r => r.id === `${code}-${pid}` && r.owner === u.id) : null; },
+  submit(code, pid, input){
+    const u = AuthService.current(); need(u && u.role === "user", "Hãy đăng nhập để đánh giá.");
+    const o = OrderService.get(code); need(o && o.userId === u.id && o.paymentStatus === "paid" && o.status !== "cancelled", "Chỉ đánh giá được đơn đã thanh toán.");
+    const it = o.items.find(i => i.productId === pid); need(it, "Sản phẩm không có trong đơn.");
+    const rating = toInt(input.rating); need(rating >= 1 && rating <= 5, "Chọn từ 1 đến 5 sao.");
+    const body = text(input.body, 600), name = text(u.name, 60).split(/\s+/).pop() || "Khách";
+    Store.update(db => {
+      db.reviews ||= [];
+      need(!db.reviews.some(r => r.id === `${code}-${pid}`), "Bạn đã đánh giá sản phẩm này rồi.");
+      db.reviews.push({id:`${code}-${pid}`, productId:pid, productName:it.productName, orderCode:code, owner:u.id, name, rating, text:body, status:"pending", at:Date.now()});
+    });
+  },
+  setStatus(id, status){
+    AuthService.require();
+    Store.update(db => { const r = (db.reviews || []).find(x => x.id === id); need(r, "Không tìm thấy đánh giá."); r.status = status; LogService.add(db, status === "approved" ? "Duyệt đánh giá" : "Ẩn đánh giá", r.productName || r.productId, `${r.rating} sao`, r.owner); });
+  },
+  remove(id){ AuthService.require(); Store.update(db => { db.reviews = (db.reviews || []).filter(x => x.id !== id); LogService.add(db, "Xóa đánh giá", id); }); }
+};
+
 const CouponService = {
   all:() => Store.data.coupons,
   used:(code, db = Store.data) => db.orders.filter(o => o.coupon?.code === code && o.status !== "cancelled").length,
   validate(code, subtotal, db = Store.data){
     code = text(code, 30).toUpperCase();
+    if (/^REF[A-Z0-9]{6}$/.test(code)) return ReferralService.validate(code, subtotal, db);
     const c = db.coupons.find(x => x.code === code);
     need(c && c.active, "Mã giảm giá không tồn tại hoặc đã tắt.");
     need(!c.start || Date.now() >= new Date(c.start + "T00:00:00"), "Mã chưa đến ngày áp dụng.");
@@ -1669,6 +1800,7 @@ const PaymentService = {
     Object.assign(o, {paidAmount:o.total, paymentStatus:"paid", paymentConfirmed:true, paidAt:Date.now(), paidBy:actor.name, paymentRejectReason:"", transactionNote:note});
     OrderService.move(o, "processing", actor.name, "Xác nhận đã nhận tiền" + (note ? ": " + note : ""));
     OrderService.tell(db, o, `Đơn #${o.code} đã được xác nhận thanh toán.`);
+    if (SecretService.attach(db, o)) { OrderService.tell(db, o, `Tool của đơn #${o.code} đã sẵn sàng. Vào đơn hàng để tải về và xem mật khẩu.`); LogService.add(db, "Tự động giao tool", `#${o.code}`, "", o.userId); }
     LogService.add(db, "Xác nhận thanh toán", `#${o.code}`, money(o.total), o.userId);
   },
   verifyPayment(code, note = ""){
@@ -1794,6 +1926,8 @@ const SettingsService = {
     need(safeImage(s.logo) && safeImage(s.qr), "Logo/QR phải là link https hoặc ảnh tải lên.");
     need(s.bank && s.accountName && /^\d{6,24}$/.test(s.accountNumber), "Kiểm tra lại thông tin ngân hàng.");
     need(s.transferNote.includes("{code}"), "Nội dung chuyển khoản phải chứa {code}.");
+    need(/^\d{1,2}$/.test(String(s.referralPercent)) && +s.referralPercent >= 1 && +s.referralPercent <= 50, "Giảm cho người được giới thiệu: số nguyên từ 1 đến 50 (%).");
+    need(/^\d{1,3}$/.test(String(s.referralReward)) && +s.referralReward >= 1 && +s.referralReward <= 100, "Mã thưởng cho người giới thiệu: số nguyên từ 1 đến 100 (%).");
   },
   save(changes){
     const current = this.get(), next = {...current};
@@ -1979,13 +2113,14 @@ const ProductView = {
   detail(id){
     const p = ProductService.shown(id);
     if (!p) return Notify.error("Sản phẩm hiện không bán");
-    const out = ProductService.available(p) === 0;
+    const out = ProductService.available(p) === 0, rv = ReviewService.stats(p.id);
     $("detailBody").innerHTML = `<div class="art">${p.badge ? `<span class="tag">${esc(p.badge)}</span>` : ""}${this.art(p)}</div>
       <div class="detail-info"><span class="label">${esc(CategoryService.name(p.category))}</span><h2>${esc(p.name)}</h2>${this.priceHtml(p)}${this.stock(p)}
-      <div class="tabs" role="tablist">${["Tổng quan","Tính năng","Hướng dẫn"].map((t, i) => `<button role="tab" data-action="tab" data-id="${i}" aria-selected="${!i}">${t}</button>`).join("")}</div>
+      <div class="tabs" role="tablist">${["Tổng quan","Tính năng","Hướng dẫn",`Đánh giá (${rv.count})`].map((t, i) => `<button role="tab" data-action="tab" data-id="${i}" aria-selected="${!i}">${t}</button>`).join("")}</div>
       <div class="tab-panel" role="tabpanel"><p class="prewrap">${esc(p.fullDesc || p.desc)}</p></div>
       <div class="tab-panel" role="tabpanel" hidden>${this.checks(p)}</div>
       <div class="tab-panel" role="tabpanel" hidden><p>1. Thêm gói vào giỏ và thanh toán.<br>2. Chuyển khoản đúng số tiền và nội dung.<br>3. Gửi thông tin đơn kèm ảnh giao dịch cho Admin.</p></div>
+      <div class="tab-panel" role="tabpanel" hidden>${rv.count ? `<p class="muted"><b>${rv.avg.toFixed(1)}</b> ${stars(Math.round(rv.avg))} · ${rv.count} đánh giá từ khách đã mua</p>` + ReviewService.approved(p.id).slice(0, 8).map(r => `<div class="review"><b>${esc(r.name)}</b> <span class="muted">${stars(r.rating)} · ${date(r.at)}</span>${r.text ? `<p>${esc(r.text)}</p>` : ""}</div>`).join("") : `<p class="muted">Chưa có đánh giá. Chỉ khách đã mua và thanh toán mới viết được đánh giá.</p>`}</div>
       <div class="detail-buy">
         <div class="stepper"><button data-action="detail-qty" data-id="-1" aria-label="Giảm số lượng">−</button><b id="detailQty">1</b><button data-action="detail-qty" data-id="1" aria-label="Tăng số lượng">+</button></div>
         ${this.heart(p)}<button class="btn btn-primary" data-action="detail-add" data-id="${esc(p.id)}" ${out ? "disabled" : ""}>${out ? "Hết hàng" : "Thêm vào giỏ"}</button>
@@ -2083,7 +2218,7 @@ const UI = {
         ${Forms.field("name", "Tên", u.name, "name")}${Forms.field("phone", "Số điện thoại (hoặc điền Zalo/Discord)", u.phone, "tel", "tel")}${Forms.field("social", "Zalo / Discord", u.social)}
         <h3>Phương thức thanh toán</h3><div class="method">${icon("qr")}<b>Chuyển khoản ngân hàng (${esc(SettingsService.get().bank)})</b></div></div>
       <div class="summary"><h3>Đơn hàng của bạn</h3><div id="checkoutSummary"></div>
-        <div class="coupon"><input class="field" id="couponInput" placeholder="Mã giảm giá" aria-label="Mã giảm giá" maxlength="30" value="${esc(this.coupon)}"><button type="button" class="btn btn-ghost" data-action="apply-coupon">Áp dụng</button></div>
+        <div class="coupon"><input class="field" id="couponInput" placeholder="Mã giảm giá / mã giới thiệu" aria-label="Mã giảm giá hoặc mã giới thiệu" maxlength="30" value="${esc(this.coupon)}"><button type="button" class="btn btn-ghost" data-action="apply-coupon">Áp dụng</button></div>
         <button class="btn btn-primary btn-block" type="submit">Tạo đơn và chuyển khoản</button></div></form>`;
     this.checkoutSummary();
     Modals.open("checkoutModal");
@@ -2254,8 +2389,39 @@ const InvoiceView = {
       <div class="row-actions"><button class="btn btn-primary" data-action="print">In</button><button class="btn btn-ghost" data-action="copy-invoice" data-id="${o.code}">Sao chép</button></div></article>`;
   }
 };
+const ChatImage = {
+  read(file){
+    return new Promise((resolve, reject) => {
+      if (!file || !/^image\//.test(file.type)) return reject(new Error("Hãy chọn một file ảnh."));
+      if (file.size > 15e6) return reject(new Error("Ảnh quá lớn (tối đa 15MB)."));
+      const url = URL.createObjectURL(file), img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        const k = Math.min(1, 720 / Math.max(img.width, img.height)), c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+        const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+        const out = c.toDataURL("image/jpeg", .66);
+        out.length <= 400000 ? resolve(out) : reject(new Error("Ảnh quá lớn, hãy chọn ảnh nhỏ hơn."));
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Không đọc được file ảnh.")); };
+      img.src = url;
+    });
+  }
+};
+document.addEventListener("change", e => {
+  const t = e.target;
+  if (!t.matches || !t.matches("[data-chat-file]") || !t.files[0]) return;
+  const form = t.closest("form"), file = t.files[0];
+  t.value = "";
+  ChatImage.read(file).then(img => {
+    ChatService.send(form.dataset.owner || null, form.elements.text.value, img);
+    form.reset();
+    if (form.dataset.form === "admin-chat") { Admin.chatDraft = ""; Admin.render(); Admin.chatScroll(); } else UI.renderChat(true);
+  }).catch(err => Notify.error(err.message));
+});
+
 const ChatView = {
-  bubble:side => m => `<div class="msg ${m.from === side ? "me" : "them"}"><div class="bubble">${esc(m.text).replace(/\n/g, "<br>")}</div><small>${m.from === "admin" && side === "user" ? "Admin · " : ""}${date(m.at)}</small></div>`
+  bubble:side => m => `<div class="msg ${m.from === side ? "me" : "them"}"><div class="bubble">${m.image && /^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(m.image) ? `<img class="chat-img" src="${m.image}" alt="Ảnh đính kèm" loading="lazy">` : ""}${m.text ? esc(m.text).replace(/\n/g, "<br>") : ""}</div><small>${m.from === "admin" && side === "user" ? "Admin · " : ""}${date(m.at)}</small></div>`
 };
 
 const AccountView = {
@@ -2287,6 +2453,8 @@ const AccountView = {
     const stats = [["Đơn hàng", list.length], ["Đang xử lý", n("processing")], ["Hoàn thành", n("completed")], ["Tổng chi tiêu", money(spent)]];
     return this.head(`Xin chào, ${esc(u.name)}`, "Tổng chi tiêu chỉ tính các đơn Admin đã xác nhận thanh toán.")
       + `<div class="stats">${stats.map(([t, v]) => `<div class="stat"><small>${t}</small><b>${v}</b></div>`).join("")}</div>
+      <section class="panel"><div class="panel-head"><h2>Giới thiệu bạn bè</h2></div><p class="muted">Bạn bè nhập mã này ở đơn đầu tiên sẽ được giảm ${ReferralService.percent()}%. Khi họ mua và thanh toán, shop tặng bạn mã thưởng giảm ${ReferralService.reward()}%.</p>
+        <div class="info"><div><small>Mã của bạn</small><b>${ReferralService.code(u)}</b></div><button class="btn btn-ghost btn-sm" data-action="copy" data-text="${ReferralService.code(u)}">Sao chép</button></div></section>
       <section class="panel"><div class="panel-head"><h2>Đơn gần đây</h2><a class="link" href="#/tai-khoan/don-hang">Xem tất cả</a></div>
       ${list.length ? `<div class="orders">${list.slice(0, 3).map(o => this.orderRow(o)).join("")}</div>` : emptyState("box", "Chưa có đơn hàng", "Đơn bạn đặt sẽ xuất hiện ở đây.", shopButton)}</section><br>${this.localNote()}`;
   },
@@ -2313,10 +2481,8 @@ const AccountView = {
       ${o.paymentStatus === "rejected" ? `<div class="form-message" role="alert"><b>Thanh toán chưa được xác nhận</b><br>Lý do: ${esc(o.paymentRejectReason)}</div>` : ""}
       <section class="panel"><div class="panel-head"><h2>Tiến trình</h2></div><ol class="track">${track}</ol></section>
       ${o.refundStatus !== "none" ? `<section class="panel"><div class="panel-head"><h2>Hoàn tiền: ${REFUND_STATUS[o.refundStatus]}</h2></div><p class="muted">${esc(o.refundReason)}<br>Hoàn tiền thực tế cần backend/payment provider; trạng thái này không tự chuyển tiền.</p></section>` : ""}
-      ${o.delivery && o.paymentStatus === "paid" ? `<section class="panel"><div class="panel-head"><h2>Tool của bạn</h2></div>
-        <div class="row-actions"><a class="btn btn-primary" href="${esc(o.delivery.link)}" target="_blank" rel="noopener noreferrer">Tải về</a><button class="btn btn-ghost" data-action="copy" data-text="${esc(o.delivery.link)}">Sao chép link</button></div>
-        ${o.delivery.password ? `<div class="info"><div><small>Mật khẩu</small><b>${esc(o.delivery.password)}</b></div><button class="btn btn-ghost btn-sm" data-action="copy" data-text="${esc(o.delivery.password)}">Sao chép</button></div>` : ""}
-        ${o.delivery.note ? `<p class="muted">${esc(o.delivery.note)}</p>` : ""}<p class="muted"><small>Gửi lúc ${date(o.delivery.sentAt)}. Không chia sẻ link và mật khẩu cho người khác.</small></p></section>` : o.paymentStatus === "paid" && ["processing"].includes(o.status) ? `<section class="panel"><p class="muted">Đã nhận tiền. Shop sẽ gửi tool và mật khẩu vào đây sớm nhất có thể.</p></section>` : ""}
+      ${o.delivery && o.paymentStatus === "paid" ? `<section class="panel"><div class="panel-head"><h2>Tool của bạn</h2></div>${deliveryHtml(o.delivery)}<p class="muted"><small>Gửi lúc ${date(o.delivery.sentAt)}. Không chia sẻ link và mật khẩu cho người khác.</small></p></section>` : o.paymentStatus === "paid" && ["processing"].includes(o.status) ? `<section class="panel"><p class="muted">Đã nhận tiền. Shop sẽ gửi tool và mật khẩu vào đây sớm nhất có thể.</p></section>` : ""}
+      ${o.paymentStatus === "paid" && o.status !== "cancelled" && AuthService.current() ? `<section class="panel"><div class="panel-head"><h2>Đánh giá sản phẩm</h2></div>${o.items.map(i => { const r = ReviewService.mine(o.code, i.productId); return `<div class="review-row"><span>${esc(i.productName)}</span>${r ? `<span class="muted">${stars(r.rating)} · ${REVIEW_STATUS[r.status]}</span>` : `<button class="btn btn-ghost btn-sm" data-action="review" data-id="${esc(o.code)}|${esc(i.productId)}">Viết đánh giá</button>`}</div>`; }).join("")}</section>` : ""}
       ${notes.length ? `<section class="panel"><div class="panel-head"><h2>Ghi chú từ shop</h2></div>${notes.map(n => `<p>${esc(n.text)} <small class="muted">· ${date(n.at)}</small></p>`).join("")}</section>` : ""}
       <section class="panel"><div class="panel-head"><h2>Chi tiết đơn</h2></div>${UI.summary(o)}
       <p class="muted">Khách: ${esc(o.customer.name)} · ${esc(o.customer.phone)}${o.customer.social ? " · " + esc(o.customer.social) : ""}</p>
@@ -2356,7 +2522,7 @@ const Cloud = {
   st:{auth:null, synced:{}, bad:{}, lastPull:""},
   ready:false, pushing:false, again:false, applying:false, syncing:null, refreshing:null, leaving:null,
   ownerExists:true, timer:null, error:"", lastSync:0,
-  KINDS:{product:"products", category:"categories", coupon:"coupons", announcement:"announcements", log:"logs", order:"orders", transaction:"transactions", notification:"notifications", message:"messages"},
+  KINDS:{product:"products", category:"categories", coupon:"coupons", announcement:"announcements", log:"logs", order:"orders", transaction:"transactions", notification:"notifications", message:"messages", secret:"secrets", review:"reviews"},
   get enabled(){ return !!(this.cfg.url && this.cfg.anonKey); },
   load(){ try { Object.assign(this.st, JSON.parse(localStorage.getItem(this.KEY) || "{}")); } catch {} this.st.synced ||= {}; this.st.bad = {}; },
   save(){ try { localStorage.setItem(this.KEY, JSON.stringify({auth:this.st.auth, synced:this.st.synced, lastPull:this.st.lastPull, pullWho:this.st.pullWho})); } catch {} },
@@ -2435,7 +2601,7 @@ const Cloud = {
   async wipe(){
     try { if (this.st.auth) await this.http("POST", "/auth/v1/logout", {}, {retry:false}); } catch {}
     this.setAuth(null); this.st.synced = {}; this.st.bad = {}; this.st.lastPull = ""; this.st.pullWho = ""; this.save();
-    this.quiet(() => Store.update(db => { Object.assign(db, {session:null, users:[], orders:[], transactions:[], notifications:[], messages:[], logs:[]}); }));
+    this.quiet(() => Store.update(db => { Object.assign(db, {session:null, users:[], orders:[], transactions:[], notifications:[], messages:[], secrets:[], reviews:[], logs:[]}); }));
   },
   async refreshOwner(){ try { this.ownerExists = !!(await this.http("POST", "/rest/v1/rpc/has_owner", {}, {anon:true})); Store.emit(); } catch {} },
 
@@ -2443,12 +2609,13 @@ const Cloud = {
   collect(db){
     const m = new Map(), add = (kind, id, data, owner = null) => m.set(`${kind}:${id}`, {kind, id, data, owner, hash:fnv(canon(data))});
     if (db.settings) add("settings", "main", db.settings);
-    Object.entries(this.KINDS).forEach(([kind, prop]) => { if (!["order", "transaction", "notification", "message"].includes(kind)) (db[prop] || []).forEach(x => add(kind, x.id, x)); });
+    Object.entries(this.KINDS).forEach(([kind, prop]) => { if (!["order", "transaction", "notification", "message", "review"].includes(kind)) (db[prop] || []).forEach(x => add(kind, x.id, x)); });
     const ownerOf = {};
     (db.orders || []).forEach(o => { ownerOf[o.code] = isUuid(o.userId) ? o.userId : null; add("order", o.code, o, ownerOf[o.code]); });
     (db.transactions || []).forEach(t => add("transaction", t.id, t, ownerOf[t.orderCode] ?? null));
     (db.notifications || []).forEach(n => { if (isUuid(n.owner)) add("notification", n.id, n, n.owner); });
     (db.messages || []).forEach(m => { if (isUuid(m.owner)) add("message", m.id, m, m.owner); });
+    (db.reviews || []).forEach(r => { if (isUuid(r.owner)) add("review", r.id, r, r.owner); });
     return m;
   },
   put(db, kind, id, data){
@@ -2458,7 +2625,7 @@ const Cloud = {
     const i = db[prop].findIndex(x => x[key] === id); i < 0 ? db[prop].push(data) : (db[prop][i] = data);
   },
   remove(db, kind, id){ const prop = this.KINDS[kind]; if (prop && db[prop]) db[prop] = db[prop].filter(x => x[kind === "order" ? "code" : "id"] !== id); },
-  canWrite(d, me, admin){ return !!me && (admin || (["order", "transaction", "notification"].includes(d.kind) && d.owner === me.id) || (d.kind === "message" && d.owner === me.id && d.data.from === "user")); },
+  canWrite(d, me, admin){ return !!me && (admin || (["order", "transaction", "notification"].includes(d.kind) && d.owner === me.id) || (d.kind === "message" && d.owner === me.id && d.data.from === "user") || (d.kind === "review" && d.owner === me.id && d.data.status === "pending")); },
 
   /* ---------- Kéo về ---------- */
   async pull(){
@@ -2653,6 +2820,11 @@ const App = {
       UI.checkoutSummary();
     },
     pay:id => UI.pay(id),
+    review:id => {
+      const [code, pid] = id.split("|"), it = (OrderService.get(code)?.items || []).find(i => i.productId === pid);
+      Modals.form(`Đánh giá: ${it ? it.productName : ""}`, AUI.select("rating", "Số sao", [[5, "★★★★★ Rất hài lòng"], [4, "★★★★ Hài lòng"], [3, "★★★ Bình thường"], [2, "★★ Chưa tốt"], [1, "★ Tệ"]], 5) + AUI.area("body", "Nhận xét (không bắt buộc)", ""), "Gửi đánh giá",
+        d => { ReviewService.submit(code, pid, d); Notify.success("Cảm ơn bạn! Đánh giá sẽ hiện sau khi Admin duyệt."); });
+    },
     paid:id => { OrderService.report(id); UI.success(id); },
     cancel:id => Modals.confirm("Hủy đơn hàng?", `Bạn muốn hủy đơn #${id}? Nếu đã chuyển tiền, đừng hủy mà hãy liên hệ Admin.`, () => { OrderService.cancelByCustomer(id); Notify.info("Đã hủy đơn hàng"); }),
     "refund-request":id => Modals.form("Yêu cầu hoàn tiền", `<p class="notice form-row">Hoàn tiền thực tế cần backend/payment provider. Bạn nên nhắn trực tiếp cho Admin.</p><div class="form-row"><label>Lý do<textarea class="field" name="reason" maxlength="300" rows="3"></textarea></label></div>`, "Gửi yêu cầu",
@@ -2744,7 +2916,7 @@ const App = {
 const ADMIN_PAGES = [
   ["tong-quan","grid","Tổng quan"],["don-hang","box","Đơn hàng"],["san-pham","pc","Sản phẩm"],["tao-san-pham","plus","Tạo sản phẩm"],["danh-muc","tag","Danh mục"],
   ["khach-hang","user","Khách hàng"],["doanh-thu","chart","Doanh thu"],["thanh-toan","qr","Thanh toán"],["hoa-don","receipt","Hóa đơn"],["khuyen-mai","tag","Khuyến mãi"],
-  ["tin-nhan","chat","Tin nhắn"],["thong-bao","bell","Thông báo"],["quan-tri","shield","Tài khoản Admin"],["nhat-ky","info","Nhật ký"],["cai-dat","lock","Cài đặt"]
+  ["tin-nhan","chat","Tin nhắn"],["danh-gia","heart","Đánh giá"],["gioi-thieu","tag","Giới thiệu"],["thong-bao","bell","Thông báo"],["quan-tri","shield","Tài khoản Admin"],["nhat-ky","info","Nhật ký"],["cai-dat","lock","Cài đặt"]
 ];
 const RANGES = [["today","Hôm nay"],["7","7 ngày"],["30","30 ngày"],["month","Tháng này"],["all","Tất cả"]];
 const PAY_TONE = {pending:"awaiting_payment", reported:"awaiting_confirm", paid:"completed", rejected:"cancelled", refunded:"processing"};
@@ -2806,7 +2978,7 @@ const AdminPages = {
     const sorters = {new:(a, b) => b.createdAt - a.createdAt, old:(a, b) => a.createdAt - b.createdAt, high:(a, b) => b.total - a.total, low:(a, b) => a.total - b.total};
     const list = OrderService.all().filter(o => (s.orderStatus === "all" || (s.orderStatus === "refund" ? o.refundStatus !== "none" : o.status === s.orderStatus))
       && AUI.match(s.orderQ, o.code, o.customer.name, o.customer.email, o.customer.phone)).sort(sorters[s.orderSort]);
-    return {head:AUI.head("Quản lý đơn hàng", AUI.btn("a-new-order", "", "+ Tạo đơn hàng", "primary"),
+    return {head:AUI.head("Quản lý đơn hàng", AUI.btn("a-export-orders", "", "Xuất CSV") + AUI.btn("a-new-order", "", "+ Tạo đơn hàng", "primary"),
       AUI.chips("orderStatus", [["all","Tất cả"], ...Object.entries(ORDER_STATUS), ["refund","Hoàn tiền"]])
       + `<div class="a-row">${AUI.search("orderQ", "Mã đơn, tên, email, SĐT")}<select class="field" data-filter="orderSort" aria-label="Sắp xếp"><option value="new">Mới nhất</option><option value="old">Cũ nhất</option><option value="high">Giá cao</option><option value="low">Giá thấp</option></select></div>`),
       body:this.orderTable(list)};
@@ -2830,7 +3002,7 @@ const AdminPages = {
         ["awaiting_payment","awaiting_confirm"].includes(o.status) ? AUI.btn("a-record", code, "+ Ghi nhận thanh toán") : "")}</div>`
       + AUI.panel("Sản phẩm (giá tại thời điểm mua)", AUI.table(["Sản phẩm","Đơn giá","Số lượng","Thành tiền"], o.items.map(i => [esc(i.productName), money(i.unitPrice), i.quantity, money(i.subtotal)])) + `<div class="sum-line"><span class="muted">Tạm tính</span><span>${money(o.subtotal)}</span></div>${o.discount ? `<div class="sum-line"><span class="muted">Giảm giá${o.coupon ? ` (${esc(o.coupon.code)})` : ""}</span><span>−${money(o.discount)}</span></div>` : ""}<div class="sum-line sum-total"><span>Tổng cộng</span><span class="price">${money(o.total)}</span></div>`)
       + (["processing","completed"].includes(o.status) && o.paymentStatus === "paid" ? AUI.panel("Giao tool cho khách", o.delivery
-          ? AUI.pairs([["Link tải", `<a class="link" href="${esc(o.delivery.link)}" target="_blank" rel="noopener noreferrer">${esc(o.delivery.link)}</a>`], ["Mật khẩu", esc(o.delivery.password)], ["Hướng dẫn", esc(o.delivery.note)], ["Đã gửi", `${date(o.delivery.sentAt)} · ${esc(o.delivery.by)}`]])
+          ? deliveryHtml(o.delivery) + `<p class="muted"><small>Gửi lúc ${date(o.delivery.sentAt)} · ${esc(o.delivery.by)}</small></p>`
           : `<p class="notice">Chưa gửi tool. Khách sẽ thấy link tải và mật khẩu ngay trong đơn của họ sau khi bạn gửi.</p>`, AUI.btn("a-deliver", code, o.delivery ? "Sửa / gửi lại" : "Gửi tool cho khách", "primary")) : "")
       + AUI.panel("Trạng thái đơn", `<ol class="track">${steps.map(([t, at]) => `<li class="${at ? "done" : ""}">${t}${at ? ` · ${date(at)}` : ""}</li>`).join("")}</ol>${statusForm}`)
       + AUI.panel(`Hoàn tiền: ${REFUND_STATUS[o.refundStatus]}`, `<p class="notice">Hoàn tiền thực tế cần backend/payment provider. Nút dưới đây chỉ cập nhật trạng thái, không chuyển tiền.</p>${o.refundReason ? `<p>Lý do của khách: ${esc(o.refundReason)}</p>` : ""}
@@ -2855,6 +3027,7 @@ const AdminPages = {
   featureRow:value => `<div class="a-row feature-row"><input class="field" name="feature" value="${esc(value)}" maxlength="120" placeholder="Một tính năng" aria-label="Tính năng"><button type="button" class="icon-btn" data-action="a-feature-remove" aria-label="Xóa tính năng">${icon("trash")}</button></div>`,
   productForm(p){
     const v = p || {name:"", price:"", salePrice:null, category:CategoryService.all()[0].id, desc:"", fullDesc:"", icon:"pc", image:"", badge:"", features:[""], stock:null, active:true, featured:false};
+    const sec = (p && SecretService.get(p.id)) || {};
     const badges = [...new Set(["", "HOT", "NEW", "BEST SELLER", "SALE", v.badge])].map(b => [b, b || "Không có"]);
     return {head:AUI.head(p ? `Sửa: ${esc(p.name)}` : "Tạo sản phẩm", AUI.link("san-pham", "← Danh sách")),
       body:`<section class="panel"><div class="form-message" data-message hidden role="alert"></div><form data-form="admin-product" data-id="${esc(p?.id || "")}" novalidate><div class="a-cols">
@@ -2863,7 +3036,9 @@ const AdminPages = {
         <div>${AUI.select("icon", "Biểu tượng", ICONS.map(i => [i, i]), v.icon)}${AUI.upload("image", "Ảnh sản phẩm", v.image, 700)}${AUI.select("badge", "Badge", badges, v.badge)}
           <div class="form-row"><label>Tính năng</label><div id="features">${(v.features.length ? v.features : [""]).map(f => this.featureRow(f)).join("")}</div>${AUI.btn("a-feature-add", "", "+ Thêm tính năng")}</div>
           ${AUI.check("unlimited", "Không giới hạn số lượng", v.stock === null)}${AUI.input("stock", "Số lượng tồn (khi có giới hạn)", v.stock ?? "", "number", 'min="0"')}
-          ${AUI.select("active", "Trạng thái", [["1","Đang bán"],["0","Tạm ẩn"]], v.active ? "1" : "0")}${AUI.check("featured", "Làm sản phẩm nổi bật", v.featured)}</div>
+          ${AUI.select("active", "Trạng thái", [["1","Đang bán"],["0","Tạm ẩn"]], v.active ? "1" : "0")}${AUI.check("featured", "Làm sản phẩm nổi bật", v.featured)}
+          <h3 class="group">Tự giao tool sau khi thanh toán</h3><p class="muted"><small>Chỉ Admin thấy. Khách chỉ nhận link và mật khẩu khi đơn đã được xác nhận thanh toán. Để trống link nếu bạn muốn gửi tay.</small></p>
+          ${AUI.input("secretLink", "Link tải tool (https://...)", sec.link || "", "url")}${AUI.input("secretPassword", "Mật khẩu giải nén / mật khẩu tool", sec.password || "")}${AUI.area("secretNote", "Hướng dẫn cho khách", sec.note || "", 3)}</div>
       </div><button class="btn btn-primary" type="submit">${p ? "LƯU THAY ĐỔI" : "TẠO SẢN PHẨM"}</button></form></section>`};
   },
   "danh-muc"(){
@@ -2907,7 +3082,7 @@ const AdminPages = {
   "doanh-thu"(){
     const r = Admin.state.range, sum = RevenueService.summary(r);
     const days = r === "today" ? 1 : r === "7" ? 7 : r === "month" ? new Date().getDate() : 30;
-    return {head:AUI.head("Quản lý tài chính", "", AUI.chips("range", RANGES)),
+    return {head:AUI.head("Quản lý tài chính", AUI.btn("a-export-revenue", "", "Xuất doanh thu CSV"), AUI.chips("range", RANGES)),
       body:AUI.stats([["Tổng doanh thu", money(RevenueService.summary("all").revenue)], ["Hôm nay", money(RevenueService.summary("today").revenue)], ["Tuần này", money(RevenueService.summary("week").revenue)], ["Tháng này", money(RevenueService.summary("month").revenue)]])
       + AUI.panel("Theo bộ lọc đang chọn", AUI.stats([["Doanh thu", money(sum.revenue)], ["Số đơn", sum.count], ["Giá trị trung bình", money(sum.average)]]) + AUI.chart(RevenueService.byDay(days)) + (r === "all" ? `<p class="muted">Biểu đồ hiển thị 30 ngày gần nhất.</p>` : ""))
       + AUI.panel("Doanh thu theo sản phẩm", AUI.table(["Sản phẩm","Số lượng","Doanh thu"], RevenueService.byProduct(r).map(x => [esc(x.name), x.quantity, money(x.revenue)])))
@@ -2922,7 +3097,7 @@ const AdminPages = {
     const s = Admin.state;
     const list = TransactionService.all().filter(t => (s.txStatus === "all" || t.status === s.txStatus) && (s.txType === "all" || t.type === s.txType) && AUI.match(s.txQ, t.id, t.orderCode, t.customer));
     const refunds = OrderService.all().filter(o => ["requested","approved"].includes(o.refundStatus));
-    return {head:AUI.head("Thanh toán & giao dịch", AUI.btn("a-record", "", "+ GHI NHẬN THANH TOÁN", "primary"),
+    return {head:AUI.head("Thanh toán & giao dịch", AUI.btn("a-export-tx", "", "Xuất CSV") + AUI.btn("a-record", "", "+ GHI NHẬN THANH TOÁN", "primary"),
       AUI.chips("txStatus", [["all","Mọi trạng thái"], ...Object.entries(TX_STATUS)]) + AUI.chips("txType", [["all","Mọi loại"], ...Object.entries(TX_TYPE)]) + AUI.search("txQ", "Mã giao dịch, mã đơn, khách")),
       body:`<p class="notice">Trang này quản lý trạng thái giao dịch. Tiền chỉ được tự xác nhận khi webhook ngân hàng (SePay/Casso) đã được cài; nếu chưa, hãy kiểm tra ngân hàng rồi bấm Xác nhận.</p>`
       + (refunds.length ? AUI.panel("Hoàn tiền đang chờ xử lý", this.orderTable(refunds)) : "") + AUI.panel("Sổ giao dịch", this.txTable(list))};
@@ -2942,16 +3117,29 @@ const AdminPages = {
   "tin-nhan"(id){
     const threads = ChatService.threads(), cur = id && threads.find(t => t.owner === id) || (id ? {owner:id, list:[], unread:0} : null);
     const nameOf = o => { const u = UserService.get(o); return u ? u.name : (ChatService.thread(o).find(m => m.from === "user")?.name || "Khách"); };
-    const rows = threads.length ? threads.map(t => `<a class="thread ${cur && cur.owner === t.owner ? "on" : ""}" href="#/admin/tin-nhan/${esc(t.owner)}"><span class="avatar">${esc(nameOf(t.owner)[0].toUpperCase())}</span><span class="t-main"><b>${esc(nameOf(t.owner))}</b><small>${esc(t.last.from === "admin" ? "Bạn: " : "")}${esc(t.last.text.slice(0, 60))}</small></span>${t.unread ? `<span class="count inline">${t.unread}</span>` : ""}</a>`).join("")
+    const rows = threads.length ? threads.map(t => `<a class="thread ${cur && cur.owner === t.owner ? "on" : ""}" href="#/admin/tin-nhan/${esc(t.owner)}"><span class="avatar">${esc(nameOf(t.owner)[0].toUpperCase())}</span><span class="t-main"><b>${esc(nameOf(t.owner))}</b><small>${esc(t.last.from === "admin" ? "Bạn: " : "")}${esc(t.last.text ? t.last.text.slice(0, 60) : "[Ảnh]")}</small></span>${t.unread ? `<span class="count inline">${t.unread}</span>` : ""}</a>`).join("")
       : `<p class="muted">Chưa có khách nào nhắn tin. Khách bấm nút chat nổi ở góc trang để nhắn cho bạn.</p>`;
     let pane = `<div class="chat-empty">${icon("chat")}<p>Chọn một cuộc trò chuyện bên trái.</p></div>`;
     if (cur) {
       const msgs = ChatService.thread(cur.owner);
       pane = `<div class="chat-head"><b>${esc(nameOf(cur.owner))}</b>${UserService.get(cur.owner) ? AUI.link(`khach-hang/${cur.owner}`, "Hồ sơ khách") : ""}</div>
         <div class="chat-list" id="aChatList">${msgs.length ? msgs.map(ChatView.bubble("admin")).join("") : `<div class="chat-empty"><p>Chưa có tin nhắn.</p></div>`}</div>
-        <form class="chat-form" data-form="admin-chat" data-owner="${esc(cur.owner)}" novalidate><textarea name="text" rows="2" maxlength="1000" data-chat-input placeholder="Trả lời khách... (Enter để gửi, Shift+Enter xuống dòng)" aria-label="Trả lời khách"></textarea><button class="btn btn-primary" type="submit">Gửi</button></form>`;
+        <form class="chat-form" data-form="admin-chat" data-owner="${esc(cur.owner)}" novalidate><label class="btn btn-ghost chat-attach" title="Gửi ảnh" aria-label="Gửi ảnh">${icon("plus")}<input type="file" accept="image/*" data-chat-file hidden></label><textarea name="text" rows="2" maxlength="1000" data-chat-input placeholder="Trả lời khách... (Enter để gửi, Shift+Enter xuống dòng)" aria-label="Trả lời khách"></textarea><button class="btn btn-primary" type="submit">Gửi</button></form>`;
     }
     return {head:AUI.head("Tin nhắn"), body:`<div class="a-chat"><div class="threads">${rows}</div><div class="chat-pane">${pane}</div></div>`};
+  },
+  "danh-gia"(){
+    const list = [...ReviewService.all()].sort((a, b) => (a.status === "pending" ? 0 : 1) - (b.status === "pending" ? 0 : 1) || b.at - a.at);
+    return {head:AUI.head("Đánh giá của khách"), body:`<p class="notice">Đánh giá chỉ hiện trên web sau khi bạn bấm Duyệt. Chỉ khách đã mua và thanh toán mới viết được.</p>`
+      + AUI.table(["Sản phẩm","Khách","Sao","Nội dung","Trạng thái","Thao tác"], list.map(r => [esc(r.productName || r.productId), `${esc(r.name)}<small>#${esc(r.orderCode)}</small>`, stars(r.rating), esc(r.text) || "—", badge(REVIEW_TONE[r.status], REVIEW_STATUS[r.status]),
+        `<div class="a-actions">${r.status !== "approved" ? AUI.btn("a-review-ok", r.id, "Duyệt", "primary") : ""}${r.status !== "rejected" ? AUI.btn("a-review-no", r.id, "Ẩn", "danger") : ""}${AUI.btn("a-review-del", r.id, "Xóa")}</div>`]), "Chưa có đánh giá nào.")};
+  },
+  "gioi-thieu"(){
+    const rows = OrderService.all().filter(o => /^REF/.test(o.coupon?.code || ""));
+    return {head:AUI.head("Giới thiệu bạn bè"), body:`<p class="notice">Khách mới dùng mã giới thiệu ở đơn đầu được giảm ${ReferralService.percent()}%. Khi đơn đã thanh toán, bạn bấm "Tặng mã thưởng" để gửi người giới thiệu mã giảm ${ReferralService.reward()}% (dùng 1 lần). Đổi tỷ lệ ở Cài đặt.</p>`
+      + AUI.table(["Đơn","Khách được giới thiệu","Mã giới thiệu","Người giới thiệu","Thanh toán","Thưởng"], rows.map(o => { const ref = ReferralService.referrer(o.coupon.code);
+        return [`<b>#${o.code}</b>`, esc(o.customer.name), esc(o.coupon.code), ref ? esc(ref.name) : "—", badge(PAY_TONE[o.paymentStatus], PAY_STATUS[o.paymentStatus]),
+          o.rewardCode ? `Đã tặng ${esc(o.rewardCode)}` : (o.paymentStatus === "paid" && ref ? AUI.btn("a-ref-reward", o.code, "Tặng mã thưởng", "primary") : "—")]; }), "Chưa có đơn nào dùng mã giới thiệu.")};
   },
   "thong-bao"(){
     const types = {info:"Thông tin", success:"Tin vui", warning:"Lưu ý"};
@@ -2979,7 +3167,8 @@ const AdminPages = {
         <div><h3 class="group">Thông tin shop</h3>${AUI.input("shopName", "Tên shop", s.shopName)}${AUI.upload("logo", "Logo", s.logo, 160)}${AUI.input("email", "Email", s.email, "email")}${AUI.input("phone", "SĐT", s.phone, "tel")}${AUI.input("zalo", "Link Zalo", s.zalo)}${AUI.input("discord", "Link Discord 1", s.discord)}${AUI.input("discord2", "Link Discord 2", s.discord2)}${AUI.input("facebook", "Link Facebook", s.facebook)}</div>
         <div><h3 class="group">Thanh toán ${owner ? "" : "(chỉ Owner được sửa)"}</h3>${AUI.input("bank", "Ngân hàng", s.bank, "text", lock)}${AUI.input("accountName", "Tên tài khoản", s.accountName, "text", lock)}${AUI.input("accountNumber", "Số tài khoản", s.accountNumber, "text", lock)}${AUI.input("transferNote", "Nội dung chuyển khoản ({code} là mã đơn)", s.transferNote, "text", lock)}
           ${AUI.upload("qr", "Ảnh QR mới (để trống = QR mặc định)", s.qr, 900, !owner)}${qr ? `<img class="qr-preview" src="${esc(qr)}" alt="QR đang dùng">` : `<p class="form-message">Chưa có QR khớp với tài khoản này. Khách chỉ thấy thông tin chuyển khoản.</p>`}
-          <p class="notice">Đổi ngân hàng hoặc số tài khoản thì QR mặc định sẽ bị ẩn. Luôn quét thử QR sau khi thay.</p></div>
+          <p class="notice">Đổi ngân hàng hoặc số tài khoản thì QR mặc định sẽ bị ẩn. Luôn quét thử QR sau khi thay.</p>
+          <h3 class="group">Giới thiệu bạn bè</h3>${AUI.input("referralPercent", "Giảm cho người được giới thiệu (%) ở đơn đầu", s.referralPercent, "number", 'min="1" max="50"')}${AUI.input("referralReward", "Mã thưởng cho người giới thiệu (%)", s.referralReward, "number", 'min="1" max="100"')}</div>
       </div><button class="btn btn-primary" type="submit">Lưu cài đặt</button></form></section>`
       + AUI.panel("Lưu trữ dữ liệu", Cloud.status() + (Cloud.enabled ? `<div class="row-actions">${AUI.btn("a-sync", "", "Đồng bộ ngay", "primary")}</div>` : ""))
       + (owner ? AUI.panel("Sao lưu dữ liệu", `<p class="muted">File sao lưu chứa thông tin khách hàng và mã băm mật khẩu. Hãy cất giữ riêng tư.</p><div class="row-actions">${AUI.btn("a-export", "", "EXPORT DATA", "primary")}<label class="btn btn-ghost btn-sm file-btn">IMPORT DATA<input type="file" accept="application/json,.json" data-import></label></div>`)
@@ -3082,7 +3271,9 @@ const Admin = {
   saveProduct(form){
     const fd = new FormData(form);
     const input = {...Object.fromEntries(fd), features:fd.getAll("feature"), unlimited:fd.has("unlimited"), featured:fd.has("featured"), active:fd.get("active") === "1"};
-    ProductService.save(input, form.dataset.id || undefined);
+    SecretService.check(text(input.secretLink, 500));
+    const pid = ProductService.save(input, form.dataset.id || undefined) || form.dataset.id;
+    SecretService.set(pid, {link:input.secretLink, password:input.secretPassword, note:input.secretNote});
     Notify.success(form.dataset.id ? "Đã lưu sản phẩm" : "Đã tạo sản phẩm");
     location.hash = "/admin/san-pham";
   },
@@ -3131,6 +3322,13 @@ const Admin = {
           else Notify.success("Đã xác nhận thanh toán. Nhớ gửi tool cho khách ở trang đơn.");
         });
     },
+    "a-export-orders":() => { Export.orders(); Notify.success("Đã tải file đơn hàng (CSV)"); },
+    "a-export-revenue":() => { Export.revenue(); Notify.success("Đã tải file doanh thu (CSV)"); },
+    "a-export-tx":() => { Export.transactions(); Notify.success("Đã tải file giao dịch (CSV)"); },
+    "a-review-ok":id => { ReviewService.setStatus(id, "approved"); Notify.success("Đã duyệt, đánh giá hiện trên web"); },
+    "a-review-no":id => { ReviewService.setStatus(id, "rejected"); Notify.success("Đã ẩn đánh giá"); },
+    "a-review-del":id => Modals.confirm("Xóa đánh giá?", "Đánh giá sẽ bị xóa vĩnh viễn.", () => { ReviewService.remove(id); Notify.success("Đã xóa"); }),
+    "a-ref-reward":code => Modals.confirm("Tặng mã thưởng?", `Tạo mã giảm ${ReferralService.reward()}% dùng 1 lần cho người giới thiệu và gửi vào thông báo của họ.`, () => { const c = ReferralService.rewardOrder(code); Notify.success(`Đã tạo mã ${c}`); }),
     "a-deliver":code => {
       const o = OrderService.any(code), d = o.delivery || {};
       Modals.form("Gửi tool cho khách", AUI.pairs([["Đơn", `#${code}`], ["Khách", esc(o.customer.name)]]) + AUI.input("link", "Link tải tool (https://...)", d.link || "", "url", "required")

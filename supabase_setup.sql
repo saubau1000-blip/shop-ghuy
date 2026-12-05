@@ -126,7 +126,7 @@ create policy profiles_insert on public.profiles for insert with check (public.i
 -- 6) Chặn khách tự sửa đơn/tiền
 create or replace function public.guard_docs() returns trigger
 language plpgsql security definer set search_path = public as $$
-declare existed boolean; old_row public.docs;
+declare existed boolean; old_row public.docs; item jsonb; prod jsonb; cdata jsonb; unit numeric; qty numeric; sub numeric := 0; disc numeric; maxd numeric;
 begin
   new.updated_at := clock_timestamp();
   if auth.uid() is null or public.is_admin() then return new; end if;
@@ -140,6 +140,35 @@ begin
       if coalesce(new.data->>'paymentStatus','') <> 'pending' or coalesce(new.data->>'status','') <> 'awaiting_payment'
          or coalesce((new.data->>'paidAmount')::numeric, 0) <> 0 or coalesce(new.data->>'refundStatus','none') <> 'none' then
         raise exception 'Đơn mới phải ở trạng thái chờ thanh toán.';
+      end if;
+      -- Kiểm tra giá trên máy chủ (bỏ qua nếu Admin chưa từng đẩy sản phẩm lên)
+      if exists (select 1 from public.docs where kind = 'product' and not deleted) then
+        if jsonb_typeof(new.data->'items') <> 'array' or jsonb_array_length(new.data->'items') = 0 then
+          raise exception 'Đơn hàng không có sản phẩm.';
+        end if;
+        for item in select * from jsonb_array_elements(new.data->'items') loop
+          select data into prod from public.docs where kind = 'product' and id = item->>'productId' and not deleted;
+          if prod is null or coalesce((prod->>'deleted')::boolean, false) or not coalesce((prod->>'active')::boolean, true) then
+            raise exception 'Có sản phẩm không còn bán.';
+          end if;
+          unit := coalesce((prod->>'salePrice')::numeric, (prod->>'price')::numeric);
+          qty := (item->>'quantity')::numeric;
+          if qty is null or qty < 1 or qty > 99 or qty <> trunc(qty) then raise exception 'Số lượng không hợp lệ.'; end if;
+          if (item->>'unitPrice')::numeric is distinct from unit or (item->>'subtotal')::numeric is distinct from unit * qty then
+            raise exception 'Giá sản phẩm đã thay đổi, hãy tải lại trang rồi đặt lại.';
+          end if;
+          sub := sub + unit * qty;
+        end loop;
+        disc := coalesce((new.data->>'discount')::numeric, 0);
+        if (new.data->>'subtotal')::numeric is distinct from sub then raise exception 'Tổng tiền đơn không khớp.'; end if;
+        if disc <> 0 then
+          select data into cdata from public.docs where kind = 'coupon' and not deleted
+            and upper(data->>'code') = upper(coalesce(new.data->'coupon'->>'code', '')) and coalesce((data->>'active')::boolean, false);
+          if cdata is null then raise exception 'Mã giảm giá không hợp lệ.'; end if;
+          maxd := least(sub, case when cdata->>'type' = 'percentage' then floor(sub * (cdata->>'value')::numeric / 100) else (cdata->>'value')::numeric end);
+          if disc < 0 or maxd is null or disc > maxd then raise exception 'Mức giảm giá không hợp lệ.'; end if;
+        end if;
+        if (new.data->>'total')::numeric is distinct from sub - disc then raise exception 'Tổng tiền đơn không khớp.'; end if;
       end if;
     else
       if new.data->>'total' is distinct from old_row.data->>'total'
@@ -193,4 +222,51 @@ create policy docs_update on public.docs for update
   using (public.is_admin() or (owner = auth.uid() and public.my_role() = 'user' and kind in ('order','transaction','notification')))
   with check (public.is_admin() or (owner = auth.uid() and public.my_role() = 'user' and kind in ('order','transaction','notification')));
 
--- Xong. Quay lại web: Authentication → Providers → Email → TẮT "Confirm email".
+
+-- =====================================================================
+-- 7) BÁO ĐƠN MỚI QUA DISCORD / TELEGRAM (không bắt buộc)
+-- Có đơn mới là máy chủ tự gửi tin cho bạn. Khóa nằm trong bảng private_config,
+-- bảng này khóa kín: khách và Admin trên web KHÔNG đọc được.
+-- =====================================================================
+create extension if not exists pg_net with schema extensions;
+create table if not exists public.private_config (key text primary key, value text not null);
+alter table public.private_config enable row level security;   -- không có policy = không ai đọc qua web
+
+create or replace function public.notify_new_order() returns trigger
+language plpgsql security definer set search_path = public, extensions as $$
+declare tok text; chat text; hook text; msg text; sp text;
+begin
+  if new.kind <> 'order' or new.deleted then return new; end if;
+  begin
+    select value into tok from public.private_config where key = 'telegram_token';
+    select value into chat from public.private_config where key = 'telegram_chat';
+    select value into hook from public.private_config where key = 'discord_webhook';
+    if tok is null and hook is null then return new; end if;
+    select string_agg((i->>'productName') || ' x' || (i->>'quantity'), ', ') into sp from jsonb_array_elements(new.data->'items') i;
+    msg := 'Đơn mới #' || new.id || ' - ' || replace(to_char((new.data->>'total')::numeric, 'FM999,999,999'), ',', '.') || 'đ'
+      || E'\nKhách: ' || coalesce(new.data->'customer'->>'name', '') || ' ' || coalesce(new.data->'customer'->>'phone', '') || ' ' || coalesce(new.data->'customer'->>'social', '')
+      || E'\nSản phẩm: ' || coalesce(sp, '');
+    if tok is not null and chat is not null then
+      perform net.http_post(url := 'https://api.telegram.org/bot' || tok || '/sendMessage',
+        body := jsonb_build_object('chat_id', chat, 'text', msg), headers := '{"Content-Type":"application/json"}'::jsonb);
+    end if;
+    if hook is not null then
+      perform net.http_post(url := hook, body := jsonb_build_object('content', msg), headers := '{"Content-Type":"application/json"}'::jsonb);
+    end if;
+  exception when others then null;   -- lỗi báo tin không bao giờ làm hỏng việc đặt đơn
+  end;
+  return new;
+end $$;
+drop trigger if exists notify_new_order_trg on public.docs;
+create trigger notify_new_order_trg after insert on public.docs
+  for each row execute function public.notify_new_order();
+
+-- Muốn bật báo đơn: bỏ dấu -- ở các dòng dưới, thay giá trị thật, rồi Run.
+-- Discord: kênh → Chỉnh sửa kênh → Tích hợp → Webhook → Sao chép URL Webhook
+-- insert into public.private_config values ('discord_webhook', 'https://discord.com/api/webhooks/...')
+--   on conflict (key) do update set value = excluded.value;
+-- Telegram: tạo bot với @BotFather lấy token, lấy chat id từ @userinfobot
+-- insert into public.private_config values ('telegram_token', '123456:ABC...'), ('telegram_chat', '123456789')
+--   on conflict (key) do update set value = excluded.value;
+
+-- Xong. Quay lại web: Authentication → Sign In / Providers → TẮT "Confirm email".

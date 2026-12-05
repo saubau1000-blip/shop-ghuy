@@ -641,6 +641,33 @@ body.admin-mode .float-contact{display:none}
 dialog[open]>.modal-head,dialog[open]>.modal-foot{flex:0 0 auto}
 dialog[open]>.modal-body{flex:1 1 auto}
 dialog[open]:not(.drawer)>.modal-body{min-height:min(260px,45vh)}
+
+/* ===== Chat ===== */
+.fc-chat{background:linear-gradient(135deg,var(--primary),var(--primary-dark));position:relative;border:0;cursor:pointer}
+.fc-chat .icon{width:22px;height:22px}
+.chat-list{display:flex;flex-direction:column;gap:10px;min-height:min(260px,45vh);padding:16px}
+.msg{display:flex;flex-direction:column;max-width:84%;gap:3px}
+.msg.me{align-self:flex-end;align-items:flex-end}.msg.them{align-self:flex-start}
+.bubble{padding:9px 13px;border-radius:16px;line-height:1.45;overflow-wrap:anywhere;font-size:14.5px}
+.msg.me .bubble{background:var(--primary);color:#fff;border-bottom-right-radius:5px}
+.msg.them .bubble{background:var(--surface-2,rgba(255,255,255,.08));border:1px solid var(--border);border-bottom-left-radius:5px}
+.msg small{color:var(--text-muted);font-size:11px}
+.chat-empty{margin:auto;text-align:center;color:var(--text-muted);display:grid;gap:10px;justify-items:center;padding:20px}
+.chat-empty .icon{width:34px;height:34px}
+.chat-form{display:flex;gap:8px;align-items:flex-end}
+.chat-form textarea{flex:1;min-width:0;resize:none;max-height:120px;padding:10px 12px;border-radius:14px;border:1px solid var(--border);background:var(--bg-2);color:var(--text);font:inherit;font-size:16px}
+.chat-dialog .modal-foot{padding:12px 14px}
+.a-chat{display:grid;grid-template-columns:300px minmax(0,1fr);gap:14px;align-items:start}
+.threads{display:grid;gap:6px;max-height:70vh;overflow:auto}
+.thread{display:flex;align-items:center;gap:10px;padding:10px;border:1px solid var(--border);border-radius:14px;background:var(--surface);color:inherit;text-decoration:none}
+.thread.on{border-color:var(--primary);background:rgba(59,130,246,.12)}
+.thread .t-main{display:grid;min-width:0;flex:1}.thread small{color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.count.inline{position:static;margin-left:auto;flex:none}
+.chat-pane{border:1px solid var(--border);border-radius:16px;background:var(--surface);display:flex;flex-direction:column;min-height:420px}
+.chat-head{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--border)}
+.chat-pane .chat-list{flex:1;max-height:56vh;overflow-y:auto}
+.chat-pane .chat-form{padding:12px;border-top:1px solid var(--border)}
+@media(max-width:760px){.a-chat{grid-template-columns:1fr}.threads{max-height:220px}.chat-pane{min-height:360px}}
 </style><body id="top">
 <!-- ===== ICONS ===== -->
 <svg xmlns="http://www.w3.org/2000/svg" hidden>
@@ -851,6 +878,12 @@ dialog[open]:not(.drawer)>.modal-body{min-height:min(260px,45vh)}
   <div class="modal-foot"><button class="btn btn-primary btn-block" data-action="paid" id="paidButton">Tôi đã chuyển khoản</button></div>
 </dialog>
 
+<dialog id="chatModal" class="chat-dialog" aria-labelledby="chatTitle">
+  <div class="modal-head"><div><h2 id="chatTitle">Chat với Admin</h2><small>Admin sẽ trả lời sớm nhất có thể</small></div><button class="icon-btn" data-action="close" aria-label="Đóng"><svg class="icon"><use href="#i-close"/></svg></button></div>
+  <div class="modal-body chat-list" id="chatList"></div>
+  <div class="modal-foot" id="chatFoot"><form class="chat-form" data-form="chat" novalidate><textarea name="text" rows="1" maxlength="1000" data-chat-input placeholder="Nhập tin nhắn..." aria-label="Tin nhắn"></textarea><button class="btn btn-primary" type="submit">Gửi</button></form></div>
+</dialog>
+
 <dialog id="successModal" aria-label="Đặt hàng thành công"><div class="modal-body success" id="successBody"></div></dialog>
 
 <dialog id="infoModal" aria-labelledby="infoTitle">
@@ -935,7 +968,7 @@ const safeImage = v => safeUrl(v) || /^data:image\/(png|jpeg|webp);base64,[A-Za-
 /* ==================== STORE: nguồn dữ liệu duy nhất ==================== */
 const Store = {
   KEY:"huyvip.db", cache:null, volatile:false, queued:false,
-  empty:() => ({version:2, users:[], products:null, categories:null, settings:null, orders:[], transactions:[], coupons:[], announcements:[], notifications:[], logs:[], wish:{}, cart:{}, session:null}),
+  empty:() => ({version:2, users:[], products:null, categories:null, settings:null, orders:[], transactions:[], coupons:[], announcements:[], notifications:[], messages:[], logs:[], wish:{}, cart:{}, session:null}),
   legacy(key, fallback){ try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } },
   read(){
     if (this.volatile) return this.cache;
@@ -996,6 +1029,52 @@ const Store = {
 };
 
 /* ==================== NHẬT KÝ & THÔNG BÁO ==================== */
+/* ==================== CHAT TRỰC TIẾP (khách ⇄ Admin) ==================== */
+const ChatService = {
+  seenKey:"huyvip.chatSeen",
+  seen(){ try { return JSON.parse(localStorage.getItem(this.seenKey)) || {}; } catch { return {}; } },
+  mark(key, at){ try { const m = this.seen(); if ((m[key] || 0) < at) { m[key] = at; localStorage.setItem(this.seenKey, JSON.stringify(m)); } } catch {} },
+  all:() => Store.data.messages || [],
+  thread(owner){ return this.all().filter(m => m.owner === owner).sort((a, b) => a.at - b.at); },
+  last:list => list.length ? list[list.length - 1].at : 0,
+  /* Số tin chưa đọc của khách (tin từ Admin) */
+  unreadMine(){
+    const u = AuthService.current(); if (!u || u.role !== "user") return 0;
+    const seen = this.seen()["u:" + u.id] || 0;
+    return this.thread(u.id).filter(m => m.from === "admin" && m.at > seen).length;
+  },
+  /* Các cuộc trò chuyện cho Admin, mới nhất trước */
+  threads(){
+    const by = {};
+    this.all().forEach(m => (by[m.owner] ||= []).push(m));
+    const seen = this.seen();
+    return Object.entries(by).map(([owner, list]) => {
+      list.sort((a, b) => a.at - b.at);
+      const s = seen["a:" + owner] || 0;
+      return {owner, list, last:list[list.length - 1], unread:list.filter(m => m.from === "user" && m.at > s).length};
+    }).sort((a, b) => b.last.at - a.last.at);
+  },
+  unreadAdmin:() => ChatService.threads().reduce((n, t) => n + t.unread, 0),
+  send(owner, body){
+    const t = text(body, 1000); need(t, "Nhập nội dung tin nhắn.");
+    const admin = !!owner, me = admin ? AuthService.require() : AuthService.current();
+    need(me, "Hãy đăng nhập để nhắn tin.");
+    need(admin || me.role === "user", "Tài khoản quản trị trả lời khách ở trang Admin → Tin nhắn.");
+    if (!admin) owner = me.id;
+    need(owner && isUuidOrLocal(owner), "Không tìm thấy cuộc trò chuyện.");
+    Store.update(db => {
+      db.messages ||= [];
+      const mine = db.messages.filter(m => m.owner === owner && m.from === (admin ? "admin" : "user")).slice(-1)[0];
+      need(!mine || Date.now() - mine.at > 700, "Bạn gửi quá nhanh, hãy đợi một chút.");
+      db.messages.push({id:randomHex(8), owner, from:admin ? "admin" : "user", name:me.name, text:t, at:Date.now()});
+      if (db.messages.length > 5000) db.messages.splice(0, db.messages.length - 5000);
+      if (admin) NotificationService.push(db, owner, "Tin nhắn từ shop", t.slice(0, 80), "");
+    });
+    this.mark(admin ? "a:" + owner : "u:" + me.id, Date.now() + 1);
+  }
+};
+const isUuidOrLocal = v => typeof v === "string" && /^[\w-]{1,40}$/.test(v);
+
 const LogService = {
   all:() => Store.data.logs,
   add(db, action, target, details = "", userId = null){
@@ -1923,6 +2002,26 @@ const UI = {
     return [["Zalo", s.zalo], ["Discord 1", s.discord], ["Discord 2", s.discord2], ["Facebook", s.facebook]].filter(c => c[1]);
   },
   channels(){ return this.contacts().map(([n, u]) => `<a class="channel" href="${esc(u)}" target="_blank" rel="noopener">${icon("chat")}${n}</a>`).join(""); },
+  /* Hộp chat của khách */
+  openChat(){
+    Modals.open("chatModal"); this.renderChat(true);
+    setTimeout(() => document.querySelector("#chatModal textarea")?.focus({preventScroll:true}), 250);
+  },
+  renderChat(stick){
+    const d = $("chatModal"); if (!d) return;
+    const u = AuthService.current(), list = $("chatList"), foot = $("chatFoot");
+    if (!u || u.role !== "user") {
+      foot.hidden = true;
+      paint(list, `<div class="chat-empty">${icon("chat")}<p>${u ? "Tài khoản quản trị dùng trang Admin → Tin nhắn để trả lời khách." : "Đăng nhập để nhắn tin trực tiếp với Admin."}</p>${u ? "" : `<button class="btn btn-primary" data-action="auth" data-id="login">Đăng nhập</button>`}</div>`);
+      return;
+    }
+    foot.hidden = false;
+    const msgs = ChatService.thread(u.id);
+    const near = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+    const changed = paint(list, msgs.length ? msgs.map(ChatView.bubble("user")).join("") : `<div class="chat-empty">${icon("chat")}<p>Chào ${esc(u.name)}! Hãy nhắn cho shop, Admin sẽ trả lời sớm nhất.</p></div>`);
+    if (d.open) ChatService.mark("u:" + u.id, ChatService.last(msgs) + 1);
+    if (changed && (stick || near)) list.scrollTop = list.scrollHeight;
+  },
   renderChrome(){
     const s = SettingsService.get(), u = AuthService.current(), unread = NotificationService.unread();
     const brand = s.shopName === DEFAULTS.settings.shopName ? "SHOP HUY <em>VIP</em>" : esc(s.shopName);
@@ -1944,7 +2043,8 @@ const UI = {
     paint($("footerAbout"), `Dịch vụ tối ưu PC cho game thủ.<br>Admin: Gia Huy${s.phone ? ` · Zalo: ${esc(s.phone)}` : ""}`);
     $("copyright").textContent = `© ${new Date().getFullYear()} ${s.shopName}`;
     paint(document.querySelector("[data-channels]"), this.channels());
-    paint($("floatContact"), [s.zalo && `<a class="fc fc-zalo" href="${esc(s.zalo)}" target="_blank" rel="noopener" aria-label="Chat Zalo">Zalo</a>`,
+    const cu = ChatService.unreadMine();
+    paint($("floatContact"), [`<button class="fc fc-chat" data-action="chat" aria-label="Chat với shop">${icon("chat")}${cu ? `<span class="count">${cu}</span>` : ""}</button>`, s.zalo && `<a class="fc fc-zalo" href="${esc(s.zalo)}" target="_blank" rel="noopener" aria-label="Chat Zalo">Zalo</a>`,
       s.facebook && `<a class="fc fc-fb" href="${esc(s.facebook)}" target="_blank" rel="noopener" aria-label="Facebook"><b>f</b></a>`,
       isPhone(s.phone) && `<a class="fc fc-tel" href="tel:${esc(String(s.phone).replace(/[ .]/g, ""))}" aria-label="Gọi ${esc(s.phone)}">${icon("chat")}</a>`].filter(Boolean).join(""));
   },
@@ -2104,7 +2204,7 @@ const Forms = {
   },
   async submit(form){
     const type = form.dataset.form;
-    const custom = ["modal","admin-product","admin-settings"].includes(type);
+    const custom = ["modal","admin-product","admin-settings","chat","admin-chat"].includes(type);
     if (!custom) {
       const bad = [...form.querySelectorAll("input")].filter(i => !this.check(i));
       if (bad.length) return bad[0].focus();
@@ -2124,6 +2224,8 @@ const Forms = {
         UI.coupon = ""; UI.pay(code);
       } else if (type === "admin-login") { await AuthService.adminLogin(data.email, data.password); Notify.success("Đã vào khu quản trị"); }
       else if (type === "admin-setup") { await AuthService.setupOwner(data); Notify.success("Đã tạo tài khoản Owner"); }
+      else if (type === "chat") { ChatService.send(null, data.text); form.reset(); UI.renderChat(true); }
+      else if (type === "admin-chat") { ChatService.send(form.dataset.owner, data.text); form.reset(); Admin.chatDraft = ""; Admin.render(); Admin.chatScroll(); }
       else if (type === "admin-product") Admin.saveProduct(form);
       else if (type === "admin-settings") { Admin.submitSettings(form); }
       else if (type === "modal") {
@@ -2152,6 +2254,10 @@ const InvoiceView = {
       <div class="row-actions"><button class="btn btn-primary" data-action="print">In</button><button class="btn btn-ghost" data-action="copy-invoice" data-id="${o.code}">Sao chép</button></div></article>`;
   }
 };
+const ChatView = {
+  bubble:side => m => `<div class="msg ${m.from === side ? "me" : "them"}"><div class="bubble">${esc(m.text).replace(/\n/g, "<br>")}</div><small>${m.from === "admin" && side === "user" ? "Admin · " : ""}${date(m.at)}</small></div>`
+};
+
 const AccountView = {
   filter:"all",
   pages:[["tong-quan","grid","Tổng quan"],["don-hang","box","Đơn hàng"],["hoa-don","receipt","Hóa đơn"],["yeu-thich","heart","Yêu thích"],["ho-so","user","Thông tin cá nhân"],["bao-mat","lock","Bảo mật"]],
@@ -2250,7 +2356,7 @@ const Cloud = {
   st:{auth:null, synced:{}, bad:{}, lastPull:""},
   ready:false, pushing:false, again:false, applying:false, syncing:null, refreshing:null, leaving:null,
   ownerExists:true, timer:null, error:"", lastSync:0,
-  KINDS:{product:"products", category:"categories", coupon:"coupons", announcement:"announcements", log:"logs", order:"orders", transaction:"transactions", notification:"notifications"},
+  KINDS:{product:"products", category:"categories", coupon:"coupons", announcement:"announcements", log:"logs", order:"orders", transaction:"transactions", notification:"notifications", message:"messages"},
   get enabled(){ return !!(this.cfg.url && this.cfg.anonKey); },
   load(){ try { Object.assign(this.st, JSON.parse(localStorage.getItem(this.KEY) || "{}")); } catch {} this.st.synced ||= {}; this.st.bad = {}; },
   save(){ try { localStorage.setItem(this.KEY, JSON.stringify({auth:this.st.auth, synced:this.st.synced, lastPull:this.st.lastPull, pullWho:this.st.pullWho})); } catch {} },
@@ -2329,7 +2435,7 @@ const Cloud = {
   async wipe(){
     try { if (this.st.auth) await this.http("POST", "/auth/v1/logout", {}, {retry:false}); } catch {}
     this.setAuth(null); this.st.synced = {}; this.st.bad = {}; this.st.lastPull = ""; this.st.pullWho = ""; this.save();
-    this.quiet(() => Store.update(db => { Object.assign(db, {session:null, users:[], orders:[], transactions:[], notifications:[], logs:[]}); }));
+    this.quiet(() => Store.update(db => { Object.assign(db, {session:null, users:[], orders:[], transactions:[], notifications:[], messages:[], logs:[]}); }));
   },
   async refreshOwner(){ try { this.ownerExists = !!(await this.http("POST", "/rest/v1/rpc/has_owner", {}, {anon:true})); Store.emit(); } catch {} },
 
@@ -2337,11 +2443,12 @@ const Cloud = {
   collect(db){
     const m = new Map(), add = (kind, id, data, owner = null) => m.set(`${kind}:${id}`, {kind, id, data, owner, hash:fnv(canon(data))});
     if (db.settings) add("settings", "main", db.settings);
-    Object.entries(this.KINDS).forEach(([kind, prop]) => { if (!["order", "transaction", "notification"].includes(kind)) (db[prop] || []).forEach(x => add(kind, x.id, x)); });
+    Object.entries(this.KINDS).forEach(([kind, prop]) => { if (!["order", "transaction", "notification", "message"].includes(kind)) (db[prop] || []).forEach(x => add(kind, x.id, x)); });
     const ownerOf = {};
     (db.orders || []).forEach(o => { ownerOf[o.code] = isUuid(o.userId) ? o.userId : null; add("order", o.code, o, ownerOf[o.code]); });
     (db.transactions || []).forEach(t => add("transaction", t.id, t, ownerOf[t.orderCode] ?? null));
     (db.notifications || []).forEach(n => { if (isUuid(n.owner)) add("notification", n.id, n, n.owner); });
+    (db.messages || []).forEach(m => { if (isUuid(m.owner)) add("message", m.id, m, m.owner); });
     return m;
   },
   put(db, kind, id, data){
@@ -2351,7 +2458,7 @@ const Cloud = {
     const i = db[prop].findIndex(x => x[key] === id); i < 0 ? db[prop].push(data) : (db[prop][i] = data);
   },
   remove(db, kind, id){ const prop = this.KINDS[kind]; if (prop && db[prop]) db[prop] = db[prop].filter(x => x[kind === "order" ? "code" : "id"] !== id); },
-  canWrite(d, me, admin){ return !!me && (admin || (["order", "transaction", "notification"].includes(d.kind) && d.owner === me.id)); },
+  canWrite(d, me, admin){ return !!me && (admin || (["order", "transaction", "notification"].includes(d.kind) && d.owner === me.id) || (d.kind === "message" && d.owner === me.id && d.data.from === "user")); },
 
   /* ---------- Kéo về ---------- */
   async pull(){
@@ -2490,7 +2597,7 @@ const App = {
     const admin = location.hash.startsWith("#/admin"), account = location.hash.startsWith("#/tai-khoan");
     document.body.classList.toggle("admin-mode", admin);
     $("home").hidden = account || admin; $("account").hidden = !account; $("adminRoot").hidden = !admin;
-    UI.renderChrome(); UI.renderCart(); ProductView.render();
+    UI.renderChrome(); UI.renderChat(); UI.renderCart(); ProductView.render();
     if ($("noticeModal").open) UI.notices();
     if (account) AccountView.render(); else paint($("view"), "");
     if (!admin) { $("adminRoot").innerHTML = ""; $("adminRoot")._html = null; }
@@ -2510,6 +2617,7 @@ const App = {
     qty:(id, el) => CartService.set(id, CartService.quantity(id) + Number(el.dataset.step)),
     remove:id => { CartService.set(id, 0); Notify.info("Đã xóa khỏi giỏ hàng"); },
     cart:() => Modals.open("cartModal"),
+    chat:() => UI.openChat(),
     menu:() => Modals.open("menuModal"),
     search:() => Search.open(),
     notices:() => { UI.notices(); Modals.open("noticeModal"); },
@@ -2591,6 +2699,7 @@ const App = {
       catch (error) { Notify.error(error.message || "Có lỗi xảy ra"); }
     });
     document.addEventListener("keydown", e => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.target.matches?.("[data-chat-input]")) { e.preventDefault(); e.target.form.requestSubmit(); return; }
       if (e.key === "Enter" && e.target.id === "couponInput") { e.preventDefault(); $("couponInput").nextElementSibling.click(); }
       if (e.key !== "Escape") return;
       UI.closeDropdowns(); Admin.closeNav(); Admin.closeSearch();
@@ -2635,7 +2744,7 @@ const App = {
 const ADMIN_PAGES = [
   ["tong-quan","grid","Tổng quan"],["don-hang","box","Đơn hàng"],["san-pham","pc","Sản phẩm"],["tao-san-pham","plus","Tạo sản phẩm"],["danh-muc","tag","Danh mục"],
   ["khach-hang","user","Khách hàng"],["doanh-thu","chart","Doanh thu"],["thanh-toan","qr","Thanh toán"],["hoa-don","receipt","Hóa đơn"],["khuyen-mai","tag","Khuyến mãi"],
-  ["thong-bao","bell","Thông báo"],["quan-tri","shield","Tài khoản Admin"],["nhat-ky","info","Nhật ký"],["cai-dat","lock","Cài đặt"]
+  ["tin-nhan","chat","Tin nhắn"],["thong-bao","bell","Thông báo"],["quan-tri","shield","Tài khoản Admin"],["nhat-ky","info","Nhật ký"],["cai-dat","lock","Cài đặt"]
 ];
 const RANGES = [["today","Hôm nay"],["7","7 ngày"],["30","30 ngày"],["month","Tháng này"],["all","Tất cả"]];
 const PAY_TONE = {pending:"awaiting_payment", reported:"awaiting_confirm", paid:"completed", rejected:"cancelled", refunded:"processing"};
@@ -2830,6 +2939,20 @@ const AdminPages = {
       body:AUI.table(["Code","Tên","Giảm","Thời gian","Đã dùng","Trạng thái","Thao tác"], CouponService.all().map(c => [`<b>${esc(c.code)}</b>`, esc(c.name), c.type === "percentage" ? `${c.value}%` : money(c.value), `${esc(c.start) || "…"} → ${esc(c.end) || "…"}`, `${CouponService.used(c.code)} / ${c.limit ?? "∞"}`, badge(c.active ? "completed" : "awaiting_payment", c.active ? "Đang bật" : "Đã tắt"),
         `<div class="a-actions">${AUI.btn("a-coupon", c.id, "Sửa")}${AUI.btn("a-coupon-toggle", c.id, c.active ? "Tắt" : "Bật")}${AUI.btn("a-coupon-delete", c.id, "Xóa", "danger")}</div>`]), "Chưa có mã giảm giá")};
   },
+  "tin-nhan"(id){
+    const threads = ChatService.threads(), cur = id && threads.find(t => t.owner === id) || (id ? {owner:id, list:[], unread:0} : null);
+    const nameOf = o => { const u = UserService.get(o); return u ? u.name : (ChatService.thread(o).find(m => m.from === "user")?.name || "Khách"); };
+    const rows = threads.length ? threads.map(t => `<a class="thread ${cur && cur.owner === t.owner ? "on" : ""}" href="#/admin/tin-nhan/${esc(t.owner)}"><span class="avatar">${esc(nameOf(t.owner)[0].toUpperCase())}</span><span class="t-main"><b>${esc(nameOf(t.owner))}</b><small>${esc(t.last.from === "admin" ? "Bạn: " : "")}${esc(t.last.text.slice(0, 60))}</small></span>${t.unread ? `<span class="count inline">${t.unread}</span>` : ""}</a>`).join("")
+      : `<p class="muted">Chưa có khách nào nhắn tin. Khách bấm nút chat nổi ở góc trang để nhắn cho bạn.</p>`;
+    let pane = `<div class="chat-empty">${icon("chat")}<p>Chọn một cuộc trò chuyện bên trái.</p></div>`;
+    if (cur) {
+      const msgs = ChatService.thread(cur.owner);
+      pane = `<div class="chat-head"><b>${esc(nameOf(cur.owner))}</b>${UserService.get(cur.owner) ? AUI.link(`khach-hang/${cur.owner}`, "Hồ sơ khách") : ""}</div>
+        <div class="chat-list" id="aChatList">${msgs.length ? msgs.map(ChatView.bubble("admin")).join("") : `<div class="chat-empty"><p>Chưa có tin nhắn.</p></div>`}</div>
+        <form class="chat-form" data-form="admin-chat" data-owner="${esc(cur.owner)}" novalidate><textarea name="text" rows="2" maxlength="1000" data-chat-input placeholder="Trả lời khách... (Enter để gửi, Shift+Enter xuống dòng)" aria-label="Trả lời khách"></textarea><button class="btn btn-primary" type="submit">Gửi</button></form>`;
+    }
+    return {head:AUI.head("Tin nhắn"), body:`<div class="a-chat"><div class="threads">${rows}</div><div class="chat-pane">${pane}</div></div>`};
+  },
   "thong-bao"(){
     const types = {info:"Thông tin", success:"Tin vui", warning:"Lưu ý"};
     return {head:AUI.head("Thông báo", AUI.btn("a-banner", "", "+ Tạo thông báo", "primary") + AUI.btn("a-send", "", "Gửi cho khách")),
@@ -2882,12 +3005,23 @@ const Admin = {
     const {page, id} = this.route();
     const todo = OrderService.all().filter(o => o.status === "awaiting_confirm" || o.refundStatus === "requested").length;
     paint($("aSide"), `<a class="logo" href="#/admin"><span class="logo-mark">${icon("shield")}</span><span><b>ADMIN</b><small>${esc(SettingsService.get().shopName)}</small></span></a>
-      <nav aria-label="Quản trị">${ADMIN_PAGES.map(([k, i, t]) => `<a href="#/admin/${k}" ${k === page ? 'aria-current="page"' : ""}>${icon(i)}${t}</a>`).join("")}<a href="#top">${icon("exit")}Xem shop</a></nav>`);
+      <nav aria-label="Quản trị">${ADMIN_PAGES.map(([k, i, t]) => `<a href="#/admin/${k}" ${k === page ? 'aria-current="page"' : ""}>${icon(i)}${t}${k === "tin-nhan" && ChatService.unreadAdmin() ? `<span class="count inline">${ChatService.unreadAdmin()}</span>` : ""}</a>`).join("")}<a href="#top">${icon("exit")}Xem shop</a></nav>`);
     paint($("aTopRight"), `<button class="icon-btn" data-action="a-alerts" aria-label="Việc cần xử lý">${icon("bell")}${todo ? `<span class="count">${todo}</span>` : ""}</button><span class="who"><span class="avatar">${esc(me.name[0].toUpperCase())}</span><span class="who-name">${esc(me.name)}<small>${ROLES[me.role]}</small></span></span><button class="icon-btn" data-action="a-logout" aria-label="Đăng xuất Admin">${icon("exit")}</button>`);
+    const ta = document.querySelector("#aBody [data-chat-input]"), hadFocus = ta && ta === document.activeElement;
+    if (ta) this.chatDraft = ta.value;
     const view = AdminPages[page](id);
-    paint($("aHead"), view.head); paint($("aBody"), view.body);
+    const prevList = $("aChatList"), stick = !prevList || prevList.scrollHeight - prevList.scrollTop - prevList.clientHeight < 80;
+    const painted = paint($("aHead"), view.head) | paint($("aBody"), view.body);
+    if (page === "tin-nhan" && id) {
+      const nt = document.querySelector("#aBody [data-chat-input]");
+      if (nt && this.chatDraft) nt.value = this.chatDraft;
+      if (nt && (hadFocus || (painted && !ta))) nt.focus({preventScroll:true});
+      const th = ChatService.thread(id); ChatService.mark("a:" + id, ChatService.last(th) + 1);
+      if (painted && stick) this.chatScroll();
+    } else this.chatDraft = "";
     root.querySelectorAll("[data-filter]").forEach(el => { if (el !== document.activeElement) el.value = this.state[el.dataset.filter]; });
   },
+  chatScroll(){ const l = $("aChatList"); if (l) l.scrollTop = l.scrollHeight; },
   gate(root){
     const user = AuthService.current(), denied = user && user.role === "user" && !this.showLogin, setup = !AuthService.hasOwner();
     const form = setup
@@ -2911,6 +3045,7 @@ const Admin = {
   },
   onInput(t){
     if (t.id === "aSearch") { this.search(t.value); return true; }
+    if (t.matches("[data-chat-input]")) { this.chatDraft = t.value; return true; }
     if (t.dataset.filter) { this.state[t.dataset.filter] = t.value; this.render(); return true; }
     if (t.form?.querySelector("#orderPreview")) { this.preview(t.form); return true; }
     return false;

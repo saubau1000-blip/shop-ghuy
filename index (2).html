@@ -1515,6 +1515,20 @@ const OrderService = {
       LogService.add(db, "Thêm ghi chú đơn", `#${code}`, type === "customer" ? "Khách xem được" : "Nội bộ", o.userId);
     });
   },
+  /* Gửi tool tải về + mật khẩu cho khách (chỉ Admin, đơn đã thanh toán) */
+  deliver(code, {link, password, note}){
+    const actor = AuthService.require();
+    link = text(link, 500); password = text(password, 200); note = text(note, 500);
+    need(/^https?:\/\/[^\s]+$/i.test(link), "Link tải phải bắt đầu bằng http:// hoặc https://");
+    Store.update(db => {
+      const o = this.find(db, code);
+      need(o.paymentStatus === "paid" && ["processing","completed"].includes(o.status), "Chỉ gửi tool cho đơn đã xác nhận thanh toán.");
+      const again = !!o.delivery;
+      o.delivery = {link, password, note, sentAt:Date.now(), by:actor.name};
+      this.tell(db, o, again ? `Shop đã cập nhật tool của đơn #${code}. Vào đơn hàng để tải về.` : `Tool của đơn #${code} đã sẵn sàng. Vào đơn hàng để tải về và xem mật khẩu.`);
+      LogService.add(db, again ? "Cập nhật tool giao khách" : "Gửi tool cho khách", `#${code}`, "Link + mật khẩu", o.userId);
+    });
+  },
   requestRefund(code, reason){
     reason = text(reason, 300); need(reason, "Nhập lý do hoàn tiền.");
     Store.update(db => {
@@ -2163,6 +2177,10 @@ const AccountView = {
       ${o.paymentStatus === "rejected" ? `<div class="form-message" role="alert"><b>Thanh toán chưa được xác nhận</b><br>Lý do: ${esc(o.paymentRejectReason)}</div>` : ""}
       <section class="panel"><div class="panel-head"><h2>Tiến trình</h2></div><ol class="track">${track}</ol></section>
       ${o.refundStatus !== "none" ? `<section class="panel"><div class="panel-head"><h2>Hoàn tiền: ${REFUND_STATUS[o.refundStatus]}</h2></div><p class="muted">${esc(o.refundReason)}<br>Hoàn tiền thực tế cần backend/payment provider; trạng thái này không tự chuyển tiền.</p></section>` : ""}
+      ${o.delivery && o.paymentStatus === "paid" ? `<section class="panel"><div class="panel-head"><h2>Tool của bạn</h2></div>
+        <div class="row-actions"><a class="btn btn-primary" href="${esc(o.delivery.link)}" target="_blank" rel="noopener noreferrer">Tải về</a><button class="btn btn-ghost" data-action="copy" data-text="${esc(o.delivery.link)}">Sao chép link</button></div>
+        ${o.delivery.password ? `<div class="info"><div><small>Mật khẩu</small><b>${esc(o.delivery.password)}</b></div><button class="btn btn-ghost btn-sm" data-action="copy" data-text="${esc(o.delivery.password)}">Sao chép</button></div>` : ""}
+        ${o.delivery.note ? `<p class="muted">${esc(o.delivery.note)}</p>` : ""}<p class="muted"><small>Gửi lúc ${date(o.delivery.sentAt)}. Không chia sẻ link và mật khẩu cho người khác.</small></p></section>` : o.paymentStatus === "paid" && ["processing"].includes(o.status) ? `<section class="panel"><p class="muted">Đã nhận tiền. Shop sẽ gửi tool và mật khẩu vào đây sớm nhất có thể.</p></section>` : ""}
       ${notes.length ? `<section class="panel"><div class="panel-head"><h2>Ghi chú từ shop</h2></div>${notes.map(n => `<p>${esc(n.text)} <small class="muted">· ${date(n.at)}</small></p>`).join("")}</section>` : ""}
       <section class="panel"><div class="panel-head"><h2>Chi tiết đơn</h2></div>${UI.summary(o)}
       <p class="muted">Khách: ${esc(o.customer.name)} · ${esc(o.customer.phone)}${o.customer.social ? " · " + esc(o.customer.social) : ""}</p>
@@ -2672,6 +2690,9 @@ const AdminPages = {
       ${AUI.panel("Thanh toán", AUI.pairs([["Trạng thái", PAY_STATUS[o.paymentStatus]], ["Số tiền", money(o.total)], ["Đã ghi nhận", money(o.paidAmount)], ["Phương thức", esc(o.paymentMethod)], ["Ngân hàng", esc(pay.bank)], ["Chủ tài khoản", esc(pay.accountName)], ["Số tài khoản nhận", esc(pay.accountNumber)], ["Nội dung chuyển khoản", esc(pay.note)], ["Xác nhận bởi", esc(o.paidBy)], ["Xác nhận lúc", o.paidAt ? date(o.paidAt) : ""], ["Ghi chú giao dịch", esc(o.transactionNote)], ["Lý do từ chối", o.paymentStatus === "rejected" ? esc(o.paymentRejectReason) : ""]]),
         ["awaiting_payment","awaiting_confirm"].includes(o.status) ? AUI.btn("a-record", code, "+ Ghi nhận thanh toán") : "")}</div>`
       + AUI.panel("Sản phẩm (giá tại thời điểm mua)", AUI.table(["Sản phẩm","Đơn giá","Số lượng","Thành tiền"], o.items.map(i => [esc(i.productName), money(i.unitPrice), i.quantity, money(i.subtotal)])) + `<div class="sum-line"><span class="muted">Tạm tính</span><span>${money(o.subtotal)}</span></div>${o.discount ? `<div class="sum-line"><span class="muted">Giảm giá${o.coupon ? ` (${esc(o.coupon.code)})` : ""}</span><span>−${money(o.discount)}</span></div>` : ""}<div class="sum-line sum-total"><span>Tổng cộng</span><span class="price">${money(o.total)}</span></div>`)
+      + (["processing","completed"].includes(o.status) && o.paymentStatus === "paid" ? AUI.panel("Giao tool cho khách", o.delivery
+          ? AUI.pairs([["Link tải", `<a class="link" href="${esc(o.delivery.link)}" target="_blank" rel="noopener noreferrer">${esc(o.delivery.link)}</a>`], ["Mật khẩu", esc(o.delivery.password)], ["Hướng dẫn", esc(o.delivery.note)], ["Đã gửi", `${date(o.delivery.sentAt)} · ${esc(o.delivery.by)}`]])
+          : `<p class="notice">Chưa gửi tool. Khách sẽ thấy link tải và mật khẩu ngay trong đơn của họ sau khi bạn gửi.</p>`, AUI.btn("a-deliver", code, o.delivery ? "Sửa / gửi lại" : "Gửi tool cho khách", "primary")) : "")
       + AUI.panel("Trạng thái đơn", `<ol class="track">${steps.map(([t, at]) => `<li class="${at ? "done" : ""}">${t}${at ? ` · ${date(at)}` : ""}</li>`).join("")}</ol>${statusForm}`)
       + AUI.panel(`Hoàn tiền: ${REFUND_STATUS[o.refundStatus]}`, `<p class="notice">Hoàn tiền thực tế cần backend/payment provider. Nút dưới đây chỉ cập nhật trạng thái, không chuyển tiền.</p>${o.refundReason ? `<p>Lý do của khách: ${esc(o.refundReason)}</p>` : ""}
         <div class="row-actions">${refundable ? REFUND_NEXT[o.refundStatus].map(s => `<button class="btn btn-sm ${s === "rejected" ? "btn-danger" : "btn-ghost"}" data-action="a-refund" data-id="${code}" data-value="${s}">${refundNames[s]}</button>`).join("") : `<span class="muted">${o.paymentStatus === "refunded" ? "Đã đánh dấu hoàn tiền." : "Đơn chưa có khoản tiền được xác nhận."}</span>`}</div>`)
@@ -2934,8 +2955,22 @@ const Admin = {
     "a-verify":code => {
       const o = OrderService.any(code), pay = o.payment || SettingsService.paymentSnapshot(code);
       Modals.form("Xác nhận đã nhận tiền", AUI.pairs([["Mã đơn", `#${code}`], ["Tên khách", esc(o.customer.name)], ["Số tiền cần nhận", money(o.total - o.paidAmount)], ["Ngân hàng", esc(pay.bank)], ["Số tài khoản nhận", esc(pay.accountNumber)], ["Nội dung chuyển khoản", esc(pay.note)], ["Thời gian báo", date(o.reportedAt)]])
-        + AUI.input("note", "Ghi chú giao dịch (không bắt buộc)") + AUI.check("sure", "Tôi đã kiểm tra tài khoản ngân hàng và nhận đủ số tiền."), "XÁC NHẬN ĐÃ NHẬN TIỀN",
-        d => { need(d.sure, "Hãy tích xác nhận đã kiểm tra tiền."); PaymentService.verifyPayment(code, d.note); Notify.success("Đã xác nhận thanh toán"); });
+        + AUI.input("note", "Ghi chú giao dịch (không bắt buộc)")
+        + `<h3 class="form-row">Gửi tool cho khách (không bắt buộc, có thể gửi sau)</h3>` + AUI.input("link", "Link tải tool (https://...)", "", "url") + AUI.input("password", "Mật khẩu giải nén / mật khẩu tool") + AUI.area("dnote", "Hướng dẫn cho khách (không bắt buộc)")
+        + AUI.check("sure", "Tôi đã kiểm tra tài khoản ngân hàng và nhận đủ số tiền."), "XÁC NHẬN ĐÃ NHẬN TIỀN",
+        d => {
+          need(d.sure, "Hãy tích xác nhận đã kiểm tra tiền.");
+          if (text(d.link)) need(/^https?:\/\/[^\s]+$/i.test(text(d.link)), "Link tải phải bắt đầu bằng http:// hoặc https://");
+          PaymentService.verifyPayment(code, d.note);
+          if (text(d.link)) { OrderService.deliver(code, {link:d.link, password:d.password, note:d.dnote}); Notify.success("Đã xác nhận thanh toán và gửi tool cho khách"); }
+          else Notify.success("Đã xác nhận thanh toán. Nhớ gửi tool cho khách ở trang đơn.");
+        });
+    },
+    "a-deliver":code => {
+      const o = OrderService.any(code), d = o.delivery || {};
+      Modals.form("Gửi tool cho khách", AUI.pairs([["Đơn", `#${code}`], ["Khách", esc(o.customer.name)]]) + AUI.input("link", "Link tải tool (https://...)", d.link || "", "url", "required")
+        + AUI.input("password", "Mật khẩu giải nén / mật khẩu tool", d.password || "") + AUI.area("note", "Hướng dẫn cho khách (không bắt buộc)", d.note || ""), "Gửi cho khách",
+        x => { OrderService.deliver(code, x); Notify.success("Đã gửi tool cho khách"); });
     },
     "a-reject":code => Modals.form("Từ chối thanh toán", AUI.area("reason", "Lý do từ chối (khách sẽ thấy)"), "Từ chối", d => { PaymentService.rejectPayment(code, d.reason); Notify.info("Đã từ chối thanh toán"); }),
     "a-set-status":code => {
@@ -3037,7 +3072,6 @@ const Admin = {
 };
 App.init();
 Cloud.start();
-
 /* Chặn xem mã cơ bản (chỉ cản người tò mò; bảo vệ thật nằm ở máy chủ) */
 (function(){
   const field=t=>t&&t.closest&&t.closest("input,textarea,[contenteditable]");

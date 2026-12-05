@@ -848,7 +848,7 @@ body.admin-mode .float-contact{display:none}
    supabase_setup.sql, rồi dán "Project URL" và "anon public key" vào đây.
    (anon key được phép để công khai; KHÔNG dán service_role key vào đây.)
    ===================================================================== */
-const SUPABASE = {url:"", anonKey:""};
+const SUPABASE = {url:"https://mugsrmetpmzzixvywgzy.supabase.co", anonKey:"sb_publishable_5ouG0mz9QfXH9Mzo73F4jg_XkoX1FLg"};
 /* =====================================================================
    DEMO ADMIN ONLY — NOT PRODUCTION SECURE.
    Mọi dữ liệu và phân quyền nằm trong trình duyệt. Khi có backend,
@@ -3037,6 +3037,17 @@ const Admin = {
 };
 App.init();
 Cloud.start();
+
+/* Chặn xem mã cơ bản (chỉ cản người tò mò; bảo vệ thật nằm ở máy chủ) */
+(function(){
+  const field=t=>t&&t.closest&&t.closest("input,textarea,[contenteditable]");
+  document.addEventListener("contextmenu",e=>{ if(!field(e.target)) e.preventDefault(); });
+  document.addEventListener("dragstart",e=>{ if(e.target&&e.target.tagName==="IMG") e.preventDefault(); });
+  document.addEventListener("keydown",e=>{
+    const k=(e.key||"").toLowerCase(), c=e.ctrlKey||e.metaKey;
+    if(e.key==="F12"||(c&&e.shiftKey&&"ijc".includes(k))||(c&&(k==="u"||k==="s"))) e.preventDefault();
+  });
+})();
 </script>
 </body>
 </html>

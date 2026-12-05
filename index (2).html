@@ -2214,7 +2214,7 @@ const Cloud = {
     let res;
     try {
       res = await fetch(this.cfg.url.replace(/\/$/, "") + path, {method, body:body === undefined ? undefined : JSON.stringify(body),
-        headers:{apikey:this.cfg.anonKey, Authorization:`Bearer ${(!anon && this.st.auth?.access_token) || this.cfg.anonKey}`, "Content-Type":"application/json", ...headers}});
+        headers:{apikey:this.cfg.anonKey, ...this.bearer(anon), "Content-Type":"application/json", ...headers}});
     } catch { throw new Error("Không kết nối được máy chủ. Kiểm tra mạng rồi thử lại."); }
     const raw = await res.text(); let data = null; try { data = raw ? JSON.parse(raw) : null; } catch { data = raw; }
     if (!res.ok) {
@@ -2223,6 +2223,8 @@ const Cloud = {
     }
     return data;
   },
+  /* Khóa mới (sb_publishable_...) không phải JWT nên không gửi làm Bearer; khóa cũ (eyJ...) thì gửi như trước */
+  bearer(anon){ const token = !anon && this.st.auth?.access_token; return token ? {Authorization:`Bearer ${token}`} : String(this.cfg.anonKey).startsWith("sb_") ? {} : {Authorization:`Bearer ${this.cfg.anonKey}`}; },
   fail(status, data){
     const code = data?.error_code || "", msg = String(data?.msg || data?.message || data?.error_description || data?.error || "");
     const known = {invalid_credentials:"Email hoặc mật khẩu không đúng.", user_already_exists:"Email này đã được đăng ký.", email_exists:"Email này đã được đăng ký.",
@@ -2318,6 +2320,7 @@ const Cloud = {
     let changed = false;
     for (const r of rows) {
       const key = `${r.kind}:${r.id}`, l = local.get(key);
+      if (r.kind !== "settings" && !this.KINDS[r.kind]) continue; // loại dữ liệu chỉ dùng trên máy chủ (vd. chống trùng giao dịch)
       if (l && syn[key] !== undefined && syn[key] !== l.hash && this.canWrite(l, me, admin)) continue; // bản cục bộ chưa đẩy lên: giữ
       if (r.deleted) { if (l) { this.remove(draft, r.kind, r.id); changed = true; } delete syn[key]; continue; }
       const h = fnv(canon(r.data));
@@ -2358,7 +2361,10 @@ const Cloud = {
   upsert(rows){ return this.http("POST", "/rest/v1/docs?on_conflict=kind,id", rows.map(r => ({kind:r.kind, id:r.id, owner:r.owner, data:r.data, deleted:r.deleted})), {headers:{Prefer:"resolution=merge-duplicates,return=minimal"}}); },
   async pushOnce(me = AuthService.current()){
     if (!me) return;
-    const admin = me.role !== "user", syn = this.st.synced, bad = this.st.bad, cur = this.collect(Store.data), rows = [];
+    const admin = me.role !== "user", syn = this.st.synced, bad = this.st.bad, rows = [];
+    /* Admin đẩy sản phẩm/danh mục mặc định lên máy chủ để máy chủ kiểm tra giá đơn hàng */
+    if (admin && (!Store.data.products || !Store.data.categories)) this.quiet(() => Store.update(db => { db.products ||= clone(DEFAULTS.products); db.categories ||= clone(DEFAULTS.categories); }));
+    const cur = this.collect(Store.data);
     cur.forEach((d, key) => { if (syn[key] !== d.hash && bad[key] !== d.hash && this.canWrite(d, me, admin)) rows.push({key, kind:d.kind, id:d.id, owner:d.owner, data:d.data, deleted:false, hash:d.hash}); });
     if (admin) Object.keys(syn).forEach(key => { if (!key.startsWith("profile:") && !cur.has(key)) { const [kind, ...rest] = key.split(":"); rows.push({key, kind, id:rest.join(":"), owner:null, data:{}, deleted:true, hash:""}); } });
     const fail = (key, hash, e) => { this.needFull = true; bad[key] = hash; delete syn[key]; this.error = e.message; if (!/máy chủ|kết nối/i.test(e.message)) Notify.error(e.message); console.warn("Đồng bộ lỗi", key, e.message); this.needPull = true; };
@@ -2415,7 +2421,12 @@ const Cloud = {
     } catch (e) { this.error = e.message; }
     this.ready = true;
     await this.sync().catch(e => { this.error = e.message; });
-    setInterval(() => { if (!document.hidden) this.sync().catch(e => { this.error = e.message; }); }, 15000);
+    let tick = 0;
+    setInterval(() => {
+      if (document.hidden) return;
+      const fast = /don-hang|thanh-toan/.test(location.hash) || !!document.querySelector("dialog[open]");
+      if (fast || ++tick % 3 === 0) this.sync().catch(e => { this.error = e.message; });
+    }, 5000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) this.sync().catch(() => {}); });
   },
   status(){

@@ -611,6 +611,20 @@ body.admin-mode .float-contact{display:none}
 .tiles{grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
 .hero h1 span{display:block}
 .notice,.panel p{overflow-wrap:anywhere}
+
+/* Điện thoại: bảng quản trị gọn hơn */
+@media (max-width:640px){
+  .panel .a-table-wrap{margin:0 -4px}
+  .panel .a-table tr{padding:2px 10px}
+  .a-table td{grid-template-columns:86px minmax(0,1fr);gap:8px;padding:6px 0;font-size:13px;border-bottom:1px solid var(--border)}
+  .a-table td::before{font-size:10px;letter-spacing:.03em}
+  .a-table td[data-label="Ngày"],.a-table td[data-label="Phương thức"],.a-table td[data-label="Loại"]{display:none}
+  .a-table td[data-label="Thao tác"]{grid-template-columns:1fr}
+  .a-table td[data-label="Thao tác"]::before{display:none}
+  .a-table td[data-label="Thao tác"] .a-actions{display:flex;flex-wrap:wrap;gap:6px}
+  .a-table td[data-label="Thao tác"] .btn{flex:1 1 auto;justify-content:center}
+  .panel{padding:14px 12px}
+}
 </style><body id="top">
 <!-- ===== ICONS ===== -->
 <svg xmlns="http://www.w3.org/2000/svg" hidden>
@@ -2785,7 +2799,7 @@ const AdminPages = {
     const refunds = OrderService.all().filter(o => ["requested","approved"].includes(o.refundStatus));
     return {head:AUI.head("Thanh toán & giao dịch", AUI.btn("a-record", "", "+ GHI NHẬN THANH TOÁN", "primary"),
       AUI.chips("txStatus", [["all","Mọi trạng thái"], ...Object.entries(TX_STATUS)]) + AUI.chips("txType", [["all","Mọi loại"], ...Object.entries(TX_TYPE)]) + AUI.search("txQ", "Mã giao dịch, mã đơn, khách")),
-      body:`<p class="notice">DEMO: trang này chỉ quản lý trạng thái. Website không kết nối ngân hàng và không tự chuyển hay kiểm tra tiền.</p>`
+      body:`<p class="notice">Trang này quản lý trạng thái giao dịch. Tiền chỉ được tự xác nhận khi webhook ngân hàng (SePay/Casso) đã được cài; nếu chưa, hãy kiểm tra ngân hàng rồi bấm Xác nhận.</p>`
       + (refunds.length ? AUI.panel("Hoàn tiền đang chờ xử lý", this.orderTable(refunds)) : "") + AUI.panel("Sổ giao dịch", this.txTable(list))};
   },
   "hoa-don"(id){

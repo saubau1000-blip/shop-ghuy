@@ -625,6 +625,17 @@ body.admin-mode .float-contact{display:none}
   .a-table td[data-label="Thao tác"] .btn{flex:1 1 auto;justify-content:center}
   .panel{padding:14px 12px}
 }
+
+/* Điện thoại: hộp thanh toán thấy ngay số tiền và nội dung chuyển khoản */
+@media (max-width:640px){
+  #payModal .modal-body{padding:14px 14px 22px}
+  #payModal .pay{gap:10px}
+  #payModal .qr{max-width:176px;border-radius:14px}
+  #payModal .info{padding:7px 0}
+  #payModal .info b{font-size:15px}
+  #payModal .info .btn{padding:6px 10px;flex:none}
+  #payModal .notice{font-size:12.5px}
+}
 </style><body id="top">
 <!-- ===== ICONS ===== -->
 <svg xmlns="http://www.w3.org/2000/svg" hidden>

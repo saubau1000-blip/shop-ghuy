@@ -126,11 +126,11 @@ create policy profiles_insert on public.profiles for insert with check (public.i
 -- 6) Chặn khách tự sửa đơn/tiền
 create or replace function public.guard_docs() returns trigger
 language plpgsql security definer set search_path = public as $$
-declare existed boolean; old_row public.docs; item jsonb; prod jsonb; cdata jsonb; unit numeric; qty numeric; sub numeric := 0; disc numeric; maxd numeric;
+declare existed boolean; old_row public.docs; item jsonb; prod jsonb; cdata jsonb; unit numeric; qty numeric; sub numeric := 0; disc numeric; maxd numeric; refuser uuid; refpct numeric;
 begin
   new.updated_at := clock_timestamp();
   if auth.uid() is null or public.is_admin() then return new; end if;
-  if new.kind not in ('order','transaction','notification','message') then raise exception 'Bạn không có quyền sửa dữ liệu này.'; end if;
+  if new.kind not in ('order','transaction','notification','message','review') then raise exception 'Bạn không có quyền sửa dữ liệu này.'; end if;
   if new.owner is distinct from auth.uid() then raise exception 'Dữ liệu này thuộc tài khoản khác.'; end if;
   select * into old_row from public.docs where kind = new.kind and id = new.id;
   existed := found;
@@ -162,10 +162,24 @@ begin
         disc := coalesce((new.data->>'discount')::numeric, 0);
         if (new.data->>'subtotal')::numeric is distinct from sub then raise exception 'Tổng tiền đơn không khớp.'; end if;
         if disc <> 0 then
-          select data into cdata from public.docs where kind = 'coupon' and not deleted
-            and upper(data->>'code') = upper(coalesce(new.data->'coupon'->>'code', '')) and coalesce((data->>'active')::boolean, false);
-          if cdata is null then raise exception 'Mã giảm giá không hợp lệ.'; end if;
-          maxd := least(sub, case when cdata->>'type' = 'percentage' then floor(sub * (cdata->>'value')::numeric / 100) else (cdata->>'value')::numeric end);
+          if upper(coalesce(new.data->'coupon'->>'code', '')) like 'REF%' then
+            -- Mã giới thiệu: REF + 6 ký tự đầu của mã khách giới thiệu, chỉ dùng cho đơn đầu tiên
+            select id into refuser from public.profiles
+              where 'REF' || upper(left(replace(id::text, '-', ''), 6)) = upper(new.data->'coupon'->>'code') limit 1;
+            if refuser is null or refuser = auth.uid() then raise exception 'Mã giới thiệu không hợp lệ.'; end if;
+            if exists (select 1 from public.docs where kind = 'order' and owner = auth.uid() and id <> new.id and not deleted
+                       and coalesce(data->>'status', '') <> 'cancelled') then
+              raise exception 'Mã giới thiệu chỉ dùng cho đơn hàng đầu tiên.';
+            end if;
+            select least(50, greatest(1, coalesce(nullif(data->>'referralPercent', '')::numeric, 5))) into refpct
+              from public.docs where kind = 'settings' and not deleted limit 1;
+            maxd := least(sub, floor(sub * coalesce(refpct, 5) / 100));
+          else
+            select data into cdata from public.docs where kind = 'coupon' and not deleted
+              and upper(data->>'code') = upper(coalesce(new.data->'coupon'->>'code', '')) and coalesce((data->>'active')::boolean, false);
+            if cdata is null then raise exception 'Mã giảm giá không hợp lệ.'; end if;
+            maxd := least(sub, case when cdata->>'type' = 'percentage' then floor(sub * (cdata->>'value')::numeric / 100) else (cdata->>'value')::numeric end);
+          end if;
           if disc < 0 or maxd is null or disc > maxd then raise exception 'Mức giảm giá không hợp lệ.'; end if;
         end if;
         if (new.data->>'total')::numeric is distinct from sub - disc then raise exception 'Tổng tiền đơn không khớp.'; end if;
@@ -196,8 +210,27 @@ begin
     if existed then raise exception 'Không thể sửa tin nhắn đã gửi.'; end if;
     if new.data->>'from' is distinct from 'user' then raise exception 'Chỉ Admin được trả lời với tư cách shop.'; end if;
     if new.data->>'owner' is distinct from auth.uid()::text then raise exception 'Tin nhắn không thuộc tài khoản này.'; end if;
-    if length(coalesce(new.data->>'text', '')) not between 1 and 1000 then raise exception 'Tin nhắn phải từ 1 đến 1000 ký tự.'; end if;
+    if length(coalesce(new.data->>'text', '')) > 1000 then raise exception 'Tin nhắn tối đa 1000 ký tự.'; end if;
+    if length(coalesce(new.data->>'text', '')) = 0 and new.data->>'image' is null then raise exception 'Tin nhắn trống.'; end if;
+    if new.data->>'image' is not null and (length(new.data->>'image') > 450000
+       or new.data->>'image' !~ '^data:image/jpeg;base64,[A-Za-z0-9+/=]+$') then
+      raise exception 'Ảnh không hợp lệ hoặc quá lớn.';
+    end if;
     if new.deleted then raise exception 'Không thể xóa tin nhắn.'; end if;
+  elsif new.kind = 'review' then
+    if existed then raise exception 'Không thể sửa đánh giá đã gửi.'; end if;
+    if new.deleted or new.data->>'owner' is distinct from auth.uid()::text or new.data->>'status' is distinct from 'pending' then
+      raise exception 'Đánh giá không hợp lệ.';
+    end if;
+    if coalesce((new.data->>'rating')::int, 0) not between 1 and 5 or length(coalesce(new.data->>'text', '')) > 600 then
+      raise exception 'Đánh giá không hợp lệ (1–5 sao, tối đa 600 ký tự).';
+    end if;
+    if new.id is distinct from (new.data->>'orderCode') || '-' || (new.data->>'productId') then raise exception 'Đánh giá không hợp lệ.'; end if;
+    if not exists (select 1 from public.docs o where o.kind = 'order' and o.id = new.data->>'orderCode' and o.owner = auth.uid()
+                   and o.data->>'paymentStatus' = 'paid'
+                   and o.data->'items' @> jsonb_build_array(jsonb_build_object('productId', new.data->>'productId'))) then
+      raise exception 'Bạn chỉ đánh giá được sản phẩm trong đơn đã thanh toán.';
+    end if;
   elsif new.kind = 'transaction' then
     if not existed then
       if coalesce(new.data->>'status','') not in ('pending','reported') or coalesce(new.data->>'type','') <> 'payment' then
@@ -222,15 +255,41 @@ drop policy if exists docs_insert on public.docs;
 drop policy if exists docs_update on public.docs;
 create policy docs_select on public.docs for select using (
   kind in ('settings','product','category','coupon','announcement')
+  or (kind = 'review' and data->>'status' = 'approved' and not deleted)
   or public.is_admin()
-  or (owner = auth.uid() and kind in ('order','transaction','notification','message')));
+  or (owner = auth.uid() and kind in ('order','transaction','notification','message','review')));
 create policy docs_insert on public.docs for insert with check (
   public.is_admin()
-  or (owner = auth.uid() and public.my_role() = 'user' and kind in ('order','transaction','notification','message')));
+  or (owner = auth.uid() and public.my_role() = 'user' and kind in ('order','transaction','notification','message','review')));
 create policy docs_update on public.docs for update
   using (public.is_admin() or (owner = auth.uid() and public.my_role() = 'user' and kind in ('order','transaction','notification')))
   with check (public.is_admin() or (owner = auth.uid() and public.my_role() = 'user' and kind in ('order','transaction','notification')));
 
+
+-- Tự giao tool khi đơn đã thanh toán (link/mật khẩu nằm trong doc kind 'secret', chỉ Admin đọc được)
+create or replace function public.auto_deliver() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare it jsonb; sec jsonb; arr jsonb := '[]'::jsonb;
+begin
+  if new.kind <> 'order' or new.deleted then return new; end if;
+  if new.data->>'paymentStatus' is distinct from 'paid' or new.data->'delivery' is not null then return new; end if;
+  for it in select * from jsonb_array_elements(coalesce(new.data->'items', '[]'::jsonb)) loop
+    select data into sec from public.docs where kind = 'secret' and id = it->>'productId' and not deleted;
+    if sec is not null and coalesce(sec->>'link', '') <> '' then
+      arr := arr || jsonb_build_array(jsonb_build_object('name', it->>'productName', 'link', sec->>'link',
+        'password', coalesce(sec->>'password', ''), 'note', coalesce(sec->>'note', '')));
+    end if;
+  end loop;
+  if jsonb_array_length(arr) > 0 then
+    new.data := new.data || jsonb_build_object('delivery', jsonb_build_object('items', arr, 'link', arr->0->>'link',
+      'password', arr->0->>'password', 'note', arr->0->>'note',
+      'sentAt', (extract(epoch from clock_timestamp()) * 1000)::bigint, 'by', 'Tự động'));
+  end if;
+  return new;
+end $$;
+drop trigger if exists zz_auto_deliver_trg on public.docs;
+create trigger zz_auto_deliver_trg before insert or update on public.docs
+  for each row execute function public.auto_deliver();
 
 -- =====================================================================
 -- 7) BÁO ĐƠN MỚI QUA DISCORD / TELEGRAM (không bắt buộc)

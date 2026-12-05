@@ -175,6 +175,9 @@ begin
          or new.data->>'paidAmount' is distinct from old_row.data->>'paidAmount' then
         raise exception 'Không được sửa số tiền của đơn.';
       end if;
+      if new.data->'delivery' is distinct from old_row.data->'delivery' then
+        raise exception 'Chỉ Admin được gửi tool cho khách.';
+      end if;
       if old_row.data->>'paymentStatus' = 'paid' or old_row.data->>'status' in ('processing','completed','cancelled') then
         if new.data->>'paymentStatus' is distinct from old_row.data->>'paymentStatus'
            or new.data->>'status' is distinct from old_row.data->>'status'
@@ -270,3 +273,9 @@ create trigger notify_new_order_trg after insert on public.docs
 --   on conflict (key) do update set value = excluded.value;
 
 -- Xong. Quay lại web: Authentication → Sign In / Providers → TẮT "Confirm email".
+
+-- 8) Cấp quyền truy cập bảng cho API (bắt buộc với project Supabase mới; RLS vẫn chặn mọi truy cập trái phép)
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on public.profiles to authenticated;
+grant select, insert, update, delete on public.docs to authenticated;
+grant select on public.docs to anon;

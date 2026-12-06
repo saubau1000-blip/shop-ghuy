@@ -887,7 +887,7 @@ dialog[open]:not(.drawer)>.modal-body{min-height:min(260px,45vh)}
 </dialog>
 
 <dialog id="chatModal" class="chat-dialog" aria-labelledby="chatTitle">
-  <div class="modal-head"><div><h2 id="chatTitle">Chat với Admin</h2><small>Admin sẽ trả lời sớm nhất có thể</small></div><button class="icon-btn" data-action="close" aria-label="Đóng"><svg class="icon"><use href="#i-close"/></svg></button></div>
+  <div class="modal-head"><div><h2 id="chatTitle">Chat với Admin</h2><small>Admin sẽ trả lời sớm nhất có thể</small></div><button class="btn btn-ghost btn-sm" type="button" data-action="toggle-sound" data-sound-btn>🔔 Âm thanh: bật</button><button class="icon-btn" data-action="close" aria-label="Đóng"><svg class="icon"><use href="#i-close"/></svg></button></div>
   <div class="modal-body chat-list" id="chatList"></div>
   <div class="modal-foot" id="chatFoot"><form class="chat-form" data-form="chat" novalidate><label class="btn btn-ghost chat-attach" title="Gửi ảnh" aria-label="Gửi ảnh"><svg class="icon"><use href="#i-plus"/></svg><input type="file" accept="image/*" data-chat-file hidden></label><textarea name="text" rows="1" maxlength="1000" data-chat-input placeholder="Nhập tin nhắn..." aria-label="Tin nhắn"></textarea><button class="btn btn-primary" type="submit">Gửi</button></form></div>
 </dialog>
@@ -1376,7 +1376,14 @@ const UserService = {
     });
   },
   async setPassword(id, password){
-    need(!Cloud.enabled, "Khi dùng máy chủ thật, khách tự đổi mật khẩu bằng “Quên mật khẩu”. Admin không xem hay đặt lại mật khẩu của khách.");
+    if (Cloud.enabled) {
+      AuthService.require();
+      need(typeof password === "string" && password.length >= 8 && password.length <= 72, "Mật khẩu từ 8 đến 72 ký tự.");
+      try { await Cloud.http("POST", "/functions/v1/admin-reset-password", {userId:id, password}); }
+      catch (e) { throw new Error(/404|not.?found|NOT_FOUND/i.test(String(e.message)) ? "Chưa cài hàm admin-reset-password trên Supabase (xem file HUONG_DAN_V3.md)." : e.message); }
+      Store.update(db => { const {user} = this.target(db, id); LogService.add(db, "Đặt lại mật khẩu", user.name, "", id); });
+      return;
+    }
     const next = await AuthService.credentials(password);
     Store.update(db => { const {user} = this.target(db, id); Object.assign(user, next); LogService.add(db, "Đặt lại mật khẩu", user.name, "", id); });
   }
@@ -1418,7 +1425,9 @@ const ProductService = {
   visible(){ return this.all().filter(p => p.active && !p.deleted && CategoryService.get(p.category) && !CategoryService.get(p.category).hidden); },
   shown(id){ return this.visible().find(p => p.id === id); },
   price:p => p.salePrice ?? p.price,
-  available:p => p.stock === null ? MAX_QTY : Math.min(p.stock, MAX_QTY),
+  /* Tồn còn lại: trên máy chủ đã trừ các đơn của mọi khách (RPC stock_left), nên mọi thiết bị thấy cùng một số */
+  left(p){ const v = Cloud.enabled && p.id && Cloud.left && p.stock !== null && p.stock !== undefined ? Cloud.left[p.id] : undefined; return p.stock === null || p.stock === undefined ? null : Number.isFinite(v) ? Math.min(p.stock, v) : p.stock; },
+  available(p){ const l = this.left(p); return l === null ? MAX_QTY : Math.min(l, MAX_QTY); },
   sold:id => RevenueService.paid().flatMap(o => o.items).filter(i => i.productId === id).reduce((s, i) => s + i.quantity, 0),
   list(db){ db.products = db.products || clone(DEFAULTS.products); return db.products; },
   validate(input){
@@ -1442,7 +1451,7 @@ const ProductService = {
     return Store.update(db => {
       const list = this.list(db);
       if (!id) {
-        const product = {...data, id:"p" + randomHex(5), deleted:false, createdAt:Date.now()};
+        const product = {...data, id:"p" + randomHex(5), deleted:false, createdAt:Date.now(), stockAt:Date.now()};
         list.push(product); LogService.add(db, "Tạo sản phẩm", data.name, money(this.price(data)));
         return product.id;
       }
@@ -1454,6 +1463,7 @@ const ProductService = {
       if (p.name !== data.name) changes.push(`Tên ${p.name} → ${data.name}`);
       if (p.category !== data.category) changes.push(`Danh mục ${CategoryService.name(p.category)} → ${CategoryService.name(data.category)}`);
       if (p.active !== data.active) changes.push(data.active ? "Chuyển sang Đang bán" : "Chuyển sang Tạm ẩn");
+      if (p.stock !== data.stock) data.stockAt = Date.now();
       Object.assign(p, data);
       LogService.add(db, "Sửa sản phẩm", data.name, changes.join("; "));
       return id;
@@ -1465,7 +1475,7 @@ const ProductService = {
   },
   setStock(id, stock){
     need(stock === null || (Number.isInteger(stock) && stock >= 0), "Số lượng tồn phải từ 0.");
-    this.patch(id, {stock}, `Cập nhật tồn kho: ${stock ?? "không giới hạn"}`);
+    this.patch(id, {stock, stockAt:Date.now()}, `Cập nhật tồn kho: ${stock ?? "không giới hạn"}`);
   },
   duplicate(id){
     AuthService.require();
@@ -1641,7 +1651,7 @@ const OrderService = {
       const p = (db.products || DEFAULTS.products).find(x => x.id === productId);
       need(p && !p.deleted && (source === "admin" || ProductService.shown(productId)), "Có sản phẩm không còn bán.");
       need(Number.isInteger(quantity) && quantity >= 1 && quantity <= MAX_QTY, "Số lượng không hợp lệ.");
-      need(p.stock === null || p.stock >= quantity, `${p.name} không đủ số lượng.`);
+      need(ProductService.left(p) === null || ProductService.left(p) >= quantity, `${p.name} không đủ số lượng.`);
       const unitPrice = ProductService.price(p);
       return {productId, productName:p.name, unitPrice, quantity, subtotal:unitPrice * quantity};
     });
@@ -1652,7 +1662,7 @@ const OrderService = {
     let reserved = false;
     items.forEach(i => {
       const p = (db.products || DEFAULTS.products).find(x => x.id === i.productId);
-      if (p.stock !== null) { ProductService.list(db).find(x => x.id === i.productId).stock -= i.quantity; reserved = true; }
+      if (p.stock !== null && !(Cloud.enabled && source === "web")) { ProductService.list(db).find(x => x.id === i.productId).stock -= i.quantity; reserved = true; }
     });
     let code;
     do code = "HUY" + parseInt(randomHex(5), 16).toString(36).toUpperCase().padStart(6, "0").slice(-6);
@@ -2015,6 +2025,63 @@ const orderBadge = o => badge(o.status, ORDER_STATUS[o.status]);
 /* Chỉ vẽ lại khi nội dung đổi, tránh mất chữ đang gõ và nhấp nháy */
 function paint(el, html){ if (el._html === html) return false; el._html = html; el.innerHTML = html; return true; }
 
+/* ==================== ÂM THANH THÔNG BÁO ==================== */
+const Alerts = {
+  key:"huyvip.sound", ctx:null,
+  on(){ try { return localStorage.getItem(this.key) !== "off"; } catch { return true; } },
+  set(v){ try { localStorage.setItem(this.key, v ? "on" : "off"); } catch {} this.buttons(); },
+  label(){ return this.on() ? "🔔 Âm thanh: bật" : "🔕 Âm thanh: tắt"; },
+  buttons(){ document.querySelectorAll("[data-sound-btn]").forEach(b => { b.textContent = this.label(); }); },
+  unlock(){ try { this.ctx ||= new (window.AudioContext || window.webkitAudioContext)(); if (this.ctx.state === "suspended") this.ctx.resume(); } catch {} },
+  beep(kind){
+    if (!this.on()) return;
+    this.unlock(); const c = this.ctx; if (!c) return;
+    const t = c.currentTime, notes = kind === "order" ? [880, 1175, 1568] : [740, 988];
+    notes.forEach((f, i) => {
+      const o = c.createOscillator(), g = c.createGain(), at = t + i * .16;
+      o.type = "sine"; o.frequency.value = f;
+      g.gain.setValueAtTime(.0001, at); g.gain.exponentialRampToValueAtTime(.3, at + .02); g.gain.exponentialRampToValueAtTime(.0001, at + .32);
+      o.connect(g); g.connect(c.destination); o.start(at); o.stop(at + .34);
+    });
+  },
+  /* Đang là phiên cần nghe thông báo liên tục? (admin, hoặc khách đã có cuộc chat) */
+  live(){
+    const me = AuthService.admin() || AuthService.current();
+    if (!me) return false;
+    return me.role !== "user" || ChatService.thread(me.id).length > 0;
+  },
+  mark(id){ try { return Number(localStorage.getItem("huyvip.alertTs." + id)) || 0; } catch { return 0; } },
+  setMark(id, v){ try { localStorage.setItem("huyvip.alertTs." + id, String(v)); } catch {} },
+  check(){
+    try {
+      const adm = AuthService.admin(), cu = AuthService.current();
+      if (adm) {
+        const id = "a:" + adm.id, m = this.mark(id);
+        if (!m) return this.setMark(id, Date.now());
+        const orders = OrderService.all().filter(o => o.source !== "admin" && o.createdAt > m);
+        const msgs = ChatService.all().filter(x => x.from === "user" && x.at > m);
+        const top = Math.max(m, ...orders.map(o => o.createdAt), ...msgs.map(x => x.at));
+        if (top > m) {
+          this.setMark(id, top);
+          if (orders.length) { const o = orders[orders.length - 1]; Notify.success(`Đơn mới #${o.code} · ${o.customer.name} · ${money(o.total)}`); this.beep("order"); }
+          if (msgs.length) { Notify.info(`Tin nhắn mới từ ${msgs[msgs.length - 1].name || "khách"}`); if (!orders.length) this.beep("msg"); }
+        }
+      }
+      if (cu && cu.role === "user") {
+        const id = "u:" + cu.id, m = this.mark(id);
+        if (!m) return this.setMark(id, Date.now());
+        const msgs = ChatService.thread(cu.id).filter(x => x.from === "admin" && x.at > m);
+        if (msgs.length) { this.setMark(id, Math.max(...msgs.map(x => x.at))); Notify.info("Shop vừa trả lời tin nhắn của bạn"); this.beep("msg"); }
+      }
+    } catch (e) {}
+  },
+  init(){
+    ["pointerdown", "keydown", "touchstart"].forEach(ev => document.addEventListener(ev, () => this.unlock(), {once:true, passive:true}));
+    addEventListener("shopDataUpdated", () => this.check());
+    this.buttons(); this.check();
+  }
+};
+
 /* ==================== TOAST ==================== */
 const Notify = {
   show(type, message){
@@ -2075,7 +2142,7 @@ const ProductView = {
   checks(p){ return `<ul class="checks">${p.features.map(f => `<li>${icon("check")}<span>${esc(f)}</span></li>`).join("")}</ul>`; },
   art(p){ return p.image ? `<img class="art-img" src="${esc(p.image)}" alt="${esc(p.name)}" loading="lazy">` : `<span class="art-icon">${icon(p.icon)}</span>`; },
   priceHtml(p){ return `${p.salePrice !== null ? `<s class="muted">${money(p.price)}</s>` : ""}<div class="price">${money(ProductService.price(p))}</div>`; },
-  stock(p){ return p.stock === null ? "" : `<span class="stock ${p.stock === 0 ? "out" : p.stock <= 3 ? "low" : ""}">${p.stock === 0 ? "Hết hàng" : `Còn ${p.stock}`}</span>`; },
+  stock(p){ const l = ProductService.left(p); return l === null ? "" : `<span class="stock ${l === 0 ? "out" : l <= 3 ? "low" : ""}">${l === 0 ? "Hết hàng" : `Còn ${l}`}</span>`; },
   card(p, featured){
     const out = ProductService.available(p) === 0;
     return `<article class="product ${featured ? "featured" : ""}">
@@ -2106,7 +2173,7 @@ const ProductView = {
     return `<article class="tile-card ${out ? "is-out" : ""}">
       <div class="art" data-action="detail" data-id="${esc(p.id)}">${p.badge ? `<span class="tag">${esc(p.badge)}</span>` : ""}${this.heart(p)}${this.art(p)}</div>
       <div class="tile-body"><h4 title="${esc(p.name)}">${esc(p.name)}</h4>
-        <p class="meta">${p.stock === null ? "Không giới hạn" : out ? "Hết hàng" : `Còn lại: ${p.stock}`}${sold ? ` <i></i> Đã bán: ${sold}` : ""}</p>
+        <p class="meta">${ProductService.left(p) === null ? "Không giới hạn" : out ? "Hết hàng" : `Còn lại: ${ProductService.left(p)}`}${sold ? ` <i></i> Đã bán: ${sold}` : ""}</p>
         <div class="price">${p.salePrice !== null ? `<s>${money(p.price)}</s> ` : ""}${money(ProductService.price(p))}</div>
         <div class="tile-actions"><button class="btn btn-ghost btn-sm" data-action="detail" data-id="${esc(p.id)}">Chi tiết</button><button class="btn btn-primary btn-sm" data-action="add" data-id="${esc(p.id)}" ${out ? "disabled" : ""}>${out ? "Hết hàng" : "Thêm vào giỏ"}</button></div></div></article>`;
   },
@@ -2709,11 +2776,17 @@ const Cloud = {
     if (this.needPull) { this.needPull = false; await this.pull(); }
     this.lastSync = Date.now();
   },
+  async refreshLeft(){
+    try {
+      const v = await this.http("POST", "/rest/v1/rpc/stock_left", {}, {anon:true});
+      if (v && typeof v === "object" && JSON.stringify(v) !== JSON.stringify(this.left || {})) { this.left = v; Store.emit(); }
+    } catch (e) {}
+  },
   /* Các lần đồng bộ chạy nối đuôi nhau, nên đăng nhập xong luôn được kéo dữ liệu mới nhất */
   sync(){
     if (!this.enabled) return Promise.resolve();
     if (this.waiting) return this.waiting;
-    const run = async () => { this.waiting = null; await this.pull(); await this.push(); this.error = ""; this.lastSync = Date.now(); };
+    const run = async () => { this.waiting = null; await this.pull(); await this.push(); await this.refreshLeft(); this.error = ""; this.lastSync = Date.now(); };
     const next = (this.tail || Promise.resolve()).then(run, run);
     this.waiting = next; this.tail = next.catch(() => {}).then(() => { if (this.waiting === next) this.waiting = null; });
     return next;
@@ -2746,7 +2819,7 @@ const Cloud = {
     let tick = 0;
     setInterval(() => {
       if (document.hidden) return;
-      const fast = /don-hang|thanh-toan/.test(location.hash) || !!document.querySelector("dialog[open]");
+      const fast = /don-hang|thanh-toan/.test(location.hash) || !!document.querySelector("dialog[open]") || Alerts.live();
       if (fast || ++tick % 3 === 0) this.sync().catch(e => { this.error = e.message; });
     }, 5000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) this.sync().catch(() => {}); });
@@ -2850,7 +2923,8 @@ const App = {
     legal:id => Modals.info(id === "terms" ? "Điều khoản" : "Quyền riêng tư", id === "terms"
       ? `<p>Shop chưa công bố điều khoản chính thức. Vui lòng liên hệ Admin để được xác nhận trước khi đặt dịch vụ.</p>`
       : `<p>Tài khoản, giỏ hàng, đơn hàng và mục yêu thích được lưu trong trình duyệt của bạn; trang này không tự gửi chúng đến máy chủ của shop. Phông chữ được tải từ Google Fonts. Thông tin bạn tự gửi qua Zalo, Discord hoặc Facebook tuân theo chính sách của các nền tảng đó.</p>`),
-    dismiss:(id, el) => Notify.dismiss(el.closest(".toast"))
+    dismiss:(id, el) => Notify.dismiss(el.closest(".toast")),
+    "toggle-sound":() => { Alerts.set(!Alerts.on()); if (Alerts.on()) Alerts.beep("msg"); }
   },
   init(){
     Store.init();
@@ -3019,7 +3093,7 @@ const AdminPages = {
       body:AUI.table(["ID","Tên","Giá","Danh mục","Trạng thái","Badge","Tồn kho","Đã bán","Ngày tạo","Thao tác"], list.map(p => [
         esc(p.id), `<b>${esc(p.name)}</b>`, p.salePrice !== null ? `${money(p.salePrice)}<small><s>${money(p.price)}</s></small>` : money(p.price), esc(CategoryService.name(p.category)),
         badge(p.deleted ? "cancelled" : p.active ? "completed" : "awaiting_payment", p.deleted ? "Đã xóa" : p.active ? "Đang bán" : "Tạm ẩn"), esc(p.badge) || "—",
-        `<div class="a-actions">${p.stock === null ? "Không giới hạn" : `<button class="mini" data-action="a-stock-step" data-id="${esc(p.id)}" data-value="-1" aria-label="Giảm tồn" ${p.stock ? "" : "disabled"}>−</button><b>${p.stock === 0 ? "Hết hàng" : `Còn ${p.stock}`}</b><button class="mini" data-action="a-stock-step" data-id="${esc(p.id)}" data-value="1" aria-label="Tăng tồn">+</button>`}${AUI.btn("a-stock", p.id, "Đặt")}</div>`,
+        `<div class="a-actions">${ProductService.left(p) === null ? "Không giới hạn" : `<button class="mini" data-action="a-stock-step" data-id="${esc(p.id)}" data-value="-1" aria-label="Giảm tồn" ${ProductService.left(p) ? "" : "disabled"}>−</button><b>${ProductService.left(p) === 0 ? "Hết hàng" : `Còn ${ProductService.left(p)}`}</b><button class="mini" data-action="a-stock-step" data-id="${esc(p.id)}" data-value="1" aria-label="Tăng tồn">+</button>`}${AUI.btn("a-stock", p.id, "Đặt")}</div>`,
         ProductService.sold(p.id), p.createdAt ? date(p.createdAt) : "Có sẵn",
         `<div class="a-actions">${p.deleted ? AUI.btn("a-restore", p.id, "Khôi phục") : AUI.link(`san-pham/${p.id}`, "Sửa") + AUI.btn("a-toggle", p.id, p.active ? "Ẩn" : "Hiện") + AUI.btn("a-duplicate", p.id, "Nhân bản") + AUI.btn("a-delete", p.id, "Xóa", "danger")}</div>`]), "Không có sản phẩm")};
   },
@@ -3035,7 +3109,7 @@ const AdminPages = {
           ${AUI.select("category", "Danh mục", CategoryService.all().map(c => [c.id, c.name]), v.category)}${AUI.input("desc", "Mô tả ngắn", v.desc, "text", 'maxlength="200"')}${AUI.area("fullDesc", "Mô tả đầy đủ", v.fullDesc, 5)}</div>
         <div>${AUI.select("icon", "Biểu tượng", ICONS.map(i => [i, i]), v.icon)}${AUI.upload("image", "Ảnh sản phẩm", v.image, 700)}${AUI.select("badge", "Badge", badges, v.badge)}
           <div class="form-row"><label>Tính năng</label><div id="features">${(v.features.length ? v.features : [""]).map(f => this.featureRow(f)).join("")}</div>${AUI.btn("a-feature-add", "", "+ Thêm tính năng")}</div>
-          ${AUI.check("unlimited", "Không giới hạn số lượng", v.stock === null)}${AUI.input("stock", "Số lượng tồn (khi có giới hạn)", v.stock ?? "", "number", 'min="0"')}
+          ${AUI.check("unlimited", "Không giới hạn số lượng", v.stock === null)}${AUI.input("stock", "Số lượng tồn (khi có giới hạn)", ProductService.left(v) ?? "", "number", 'min="0"')}
           ${AUI.select("active", "Trạng thái", [["1","Đang bán"],["0","Tạm ẩn"]], v.active ? "1" : "0")}${AUI.check("featured", "Làm sản phẩm nổi bật", v.featured)}
           <h3 class="group">Tự giao tool sau khi thanh toán</h3><p class="muted"><small>Chỉ Admin thấy. Khách chỉ nhận link và mật khẩu khi đơn đã được xác nhận thanh toán. Để trống link nếu bạn muốn gửi tay.</small></p>
           ${AUI.input("secretLink", "Link tải tool (https://...)", sec.link || "", "url")}${AUI.input("secretPassword", "Mật khẩu giải nén / mật khẩu tool", sec.password || "")}${AUI.area("secretNote", "Hướng dẫn cho khách", sec.note || "", 3)}</div>
@@ -3179,7 +3253,6 @@ const AdminPages = {
 /* ---------- Điều khiển ---------- */
 const Admin = {
   state:{orderStatus:"all", orderSort:"new", orderQ:"", productStatus:"all", productQ:"", customerQ:"", range:"30", txStatus:"all", txType:"all", txQ:"", invoiceStatus:"all", invoiceQ:"", logQ:""},
-  demo:`<p class="demo-flag">DEMO ADMIN ONLY — NOT PRODUCTION SECURE</p>`,
   route(){ const [, , page = "tong-quan", id] = location.hash.split("/"); return {page:AdminPages[page] && ADMIN_PAGES.some(p => p[0] === page) ? page : "tong-quan", id}; },
   render(){
     const root = $("adminRoot"), me = AuthService.admin();
@@ -3189,13 +3262,13 @@ const Admin = {
       root.innerHTML = `<div class="a-shell"><aside class="a-side" id="aSide"></aside><button class="a-shade" data-action="a-nav" aria-label="Đóng menu"></button><div class="a-main">
         <header class="a-top"><button class="icon-btn a-burger" data-action="a-nav" aria-label="Menu quản trị">${icon("menu")}</button>
           <div class="admin-search"><input class="field" id="aSearch" type="search" placeholder="Tìm kiếm..." aria-label="Tìm trong quản trị" autocomplete="off"><div class="dropdown-panel" id="aResults" hidden></div></div><div class="a-actions" id="aTopRight"></div></header>
-        ${this.demo}<div id="aHead"></div><div id="aBody"></div></div></div>`;
+        <div id="aHead"></div><div id="aBody"></div></div></div>`;
     }
     const {page, id} = this.route();
     const todo = OrderService.all().filter(o => o.status === "awaiting_confirm" || o.refundStatus === "requested").length;
     paint($("aSide"), `<a class="logo" href="#/admin"><span class="logo-mark">${icon("shield")}</span><span><b>ADMIN</b><small>${esc(SettingsService.get().shopName)}</small></span></a>
       <nav aria-label="Quản trị">${ADMIN_PAGES.map(([k, i, t]) => `<a href="#/admin/${k}" ${k === page ? 'aria-current="page"' : ""}>${icon(i)}${t}${k === "tin-nhan" && ChatService.unreadAdmin() ? `<span class="count inline">${ChatService.unreadAdmin()}</span>` : ""}</a>`).join("")}<a href="#top">${icon("exit")}Xem shop</a></nav>`);
-    paint($("aTopRight"), `<button class="icon-btn" data-action="a-alerts" aria-label="Việc cần xử lý">${icon("bell")}${todo ? `<span class="count">${todo}</span>` : ""}</button><span class="who"><span class="avatar">${esc(me.name[0].toUpperCase())}</span><span class="who-name">${esc(me.name)}<small>${ROLES[me.role]}</small></span></span><button class="icon-btn" data-action="a-logout" aria-label="Đăng xuất Admin">${icon("exit")}</button>`);
+    paint($("aTopRight"), `<button class="btn btn-ghost btn-sm" data-action="toggle-sound" data-sound-btn>${Alerts.label()}</button><button class="icon-btn" data-action="a-alerts" aria-label="Việc cần xử lý">${icon("bell")}${todo ? `<span class="count">${todo}</span>` : ""}</button><span class="who"><span class="avatar">${esc(me.name[0].toUpperCase())}</span><span class="who-name">${esc(me.name)}<small>${ROLES[me.role]}</small></span></span><button class="icon-btn" data-action="a-logout" aria-label="Đăng xuất Admin">${icon("exit")}</button>`);
     const ta = document.querySelector("#aBody [data-chat-input]"), hadFocus = ta && ta === document.activeElement;
     if (ta) this.chatDraft = ta.value;
     const view = AdminPages[page](id);
@@ -3216,7 +3289,7 @@ const Admin = {
     const form = setup
       ? `<h2>Thiết lập tài khoản Owner</h2><p class="muted form-row">Trình duyệt này chưa có Owner. Tạo tài khoản quản trị đầu tiên.</p><div class="form-message" data-message hidden role="alert"></div><form data-form="admin-setup" novalidate>${Forms.field("name", "Tên")}${Forms.field("email", "Email", "", "email", "email")}${Forms.field("password", "Mật khẩu", "", "new-password", "password")}${Forms.meter}${Forms.field("confirm", "Nhập lại mật khẩu", "", "new-password", "password")}<button class="btn btn-primary btn-block" type="submit">Tạo Owner</button></form>`
       : `<h2>Đăng nhập quản trị</h2><div class="form-message" data-message hidden role="alert"></div><form data-form="admin-login" novalidate>${Forms.field("email", "Email", "", "email", "email")}${Forms.field("password", "Mật khẩu", "", "current-password", "password")}<button class="btn btn-primary btn-block" type="submit">Đăng nhập Admin</button></form>`;
-    paint(root, `<div class="a-gate"><div class="panel">${this.demo}${denied
+    paint(root, `<div class="a-gate"><div class="panel">${denied
       ? emptyState("lock", "Bạn không có quyền truy cập khu vực quản trị.", `Bạn đang đăng nhập bằng tài khoản khách hàng${setup ? ". Hãy đăng xuất để thiết lập Owner" : ""}.`, `<div class="row-actions center"><a class="btn btn-primary" href="#top">Về cửa hàng</a>${setup ? `<button class="btn btn-ghost" data-action="logout">Đăng xuất</button>` : `<button class="btn btn-ghost" data-action="a-show-login">Đăng nhập Admin</button>`}</div>`)
       : form + `<p class="auth-switch"><a class="link" href="#top">← Về cửa hàng</a></p>`}</div></div>`);
   },
@@ -3364,7 +3437,7 @@ const Admin = {
       const products = ProductService.all().filter(p => !p.deleted), users = UserService.all().filter(u => u.role === "user" && u.status === "active");
       Modals.form("Tạo đơn hàng", AUI.select("userId", "Khách hàng", [["","Khách vãng lai"], ...users.map(u => [u.id, `${u.name} · ${u.email}`])], "")
         + `<div id="guestFields">${AUI.input("name", "Tên khách")}${AUI.input("phone", "SĐT", "", "tel")}${AUI.input("email", "Email", "", "email")}${AUI.input("social", "Zalo / Discord")}</div><h3 class="group">Sản phẩm và số lượng</h3>`
-        + products.map(p => `<label class="qty-row"><span>${esc(p.name)} · ${money(ProductService.price(p))}${p.stock === null ? "" : ` · còn ${p.stock}`}</span><input class="field" type="number" min="0" max="${MAX_QTY}" value="0" data-qty="${esc(p.id)}" aria-label="Số lượng ${esc(p.name)}"></label>`).join("")
+        + products.map(p => `<label class="qty-row"><span>${esc(p.name)} · ${money(ProductService.price(p))}${ProductService.left(p) === null ? "" : ` · còn ${ProductService.left(p)}`}</span><input class="field" type="number" min="0" max="${MAX_QTY}" value="0" data-qty="${esc(p.id)}" aria-label="Số lượng ${esc(p.name)}"></label>`).join("")
         + AUI.input("couponCode", "Mã giảm giá") + AUI.input("discount", "Giảm thêm (đ)", "0", "number", 'min="0"')
         + AUI.select("paid", "Trạng thái thanh toán", [["0","Chưa thanh toán"],["1","Đã thanh toán (tôi đã nhận tiền)"]], "0")
         + AUI.select("status", "Trạng thái đơn", [["awaiting_payment","Chờ thanh toán"],["processing","Đang xử lý"],["completed","Hoàn thành"]], "awaiting_payment") + AUI.area("note", "Ghi chú nội bộ", "", 2) + `<div id="orderPreview" class="summary form-row"></div>`, "Tạo đơn",
@@ -3377,8 +3450,8 @@ const Admin = {
     "a-duplicate":id => { ProductService.duplicate(id); Notify.success("Đã nhân bản (đang tạm ẩn)"); },
     "a-delete":id => Modals.confirm("Xóa sản phẩm?", `“${ProductService.get(id).name}” sẽ bị gỡ khỏi shop. Lịch sử đơn hàng được giữ nguyên và bạn có thể khôi phục.`, () => { ProductService.patch(id, {active:false, deleted:true, featured:false}, "Xóa sản phẩm"); Notify.info("Đã xóa sản phẩm"); }),
     "a-restore":id => { ProductService.patch(id, {deleted:false, active:false}, "Khôi phục sản phẩm"); Notify.success("Đã khôi phục (đang tạm ẩn)"); },
-    "a-stock-step":(id, el) => ProductService.setStock(id, ProductService.get(id).stock + Number(el.dataset.value)),
-    "a-stock":id => { const p = ProductService.get(id); Modals.form(`Tồn kho: ${p.name}`, AUI.input("stock", "Số lượng", p.stock ?? 0, "number", 'min="0"') + AUI.check("unlimited", "Không giới hạn (unlimited)", p.stock === null), "Lưu", d => { ProductService.setStock(id, d.unlimited ? null : toInt(d.stock)); Notify.success("Đã cập nhật tồn kho"); }); },
+    "a-stock-step":(id, el) => { const q = ProductService.get(id); ProductService.setStock(id, Math.max(0, ProductService.left(q) + Number(el.dataset.value))); },
+    "a-stock":id => { const p = ProductService.get(id); Modals.form(`Tồn kho: ${p.name}`, AUI.input("stock", "Số lượng còn lại", ProductService.left(p) ?? 0, "number", 'min="0"') + AUI.check("unlimited", "Không giới hạn (unlimited)", p.stock === null), "Lưu", d => { ProductService.setStock(id, d.unlimited ? null : toInt(d.stock)); Notify.success("Đã cập nhật tồn kho"); }); },
     "a-category":id => Modals.form(id ? "Đổi tên danh mục" : "Tạo category", AUI.input("name", "Tên danh mục", id ? CategoryService.name(id) : ""), "Lưu", d => { CategoryService.save(d.name, id || undefined); Notify.success("Đã lưu danh mục"); }),
     "a-category-toggle":id => CategoryService.toggle(id),
     "a-category-delete":id => {
@@ -3434,6 +3507,7 @@ const Admin = {
   }
 };
 App.init();
+Alerts.init();
 Cloud.start();
 /* Chặn xem mã cơ bản (chỉ cản người tò mò; bảo vệ thật nằm ở máy chủ) */
 (function(){
